@@ -200,6 +200,29 @@ public class Message {
 
 
     // =========================================================
+    // MESSAGE CATEGORY (e-commerce release 1)
+    // =========================================================
+    /*
+     * TRANSACTIONAL | MARKETING | SERVICE  (see MessageCategory)
+     * Null for messages stored before this release.
+     */
+
+    @Column(name = "category", length = 20)
+    private String category;
+
+
+    // =========================================================
+    // CAMPAIGN (e-commerce release 1)
+    // =========================================================
+    /*
+     * campaigns.id when this message was sent by a campaign.
+     */
+
+    @Column(name = "campaign_id")
+    private Long campaignId;
+
+
+    // =========================================================
     // CREATED AT
     // =========================================================
 
@@ -452,6 +475,30 @@ public class Message {
 
     public void setRead(boolean read) {
         this.read = read;
+    }
+
+
+    public String getCategory() {
+        return category;
+    }
+
+
+    public void setCategory(
+            String category) {
+
+        this.category = category;
+    }
+
+
+    public Long getCampaignId() {
+        return campaignId;
+    }
+
+
+    public void setCampaignId(
+            Long campaignId) {
+
+        this.campaignId = campaignId;
     }
 
 

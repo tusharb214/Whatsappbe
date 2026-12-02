@@ -24,7 +24,13 @@ public class OrderItem {
     @JoinColumn(name = "order_id", nullable = false)
     private Order order;
 
-    @Column(nullable = false)
+    /*
+     * Local product id. Null for items synced from an e-commerce store
+     * that do not exist in the local products table (column is NULL-able
+     * since e-commerce release 1). Manual orders created through
+     * OrderService still require it.
+     */
+    @Column(name = "product_id")
     private Long productId;
 
     @Column(nullable = false)

@@ -4,10 +4,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -16,10 +18,10 @@ import java.util.Map;
 /**
  * Central error responses.
  *
- * Deliberately narrow: only our own exception types and
- * oversized uploads are handled here. There is NO catch-all
- * handler, so Spring Security 401/403 responses and existing
- * @Valid (400) behaviour are unchanged.
+ * Deliberately narrow: only our own exception types, ResponseStatusException
+ * (messages written on purpose by our services) and oversized uploads are
+ * handled here. There is NO catch-all handler, so Spring Security 401/403
+ * responses and unexpected internal errors are not exposed.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -41,6 +43,35 @@ public class GlobalExceptionHandler {
             HttpServletRequest request) {
 
         return build(HttpStatus.NOT_FOUND, ex.getMessage(), request);
+    }
+
+    /**
+     * Services throw ResponseStatusException with a deliberate,
+     * user-facing reason (e.g. "Product with this SKU already exists").
+     * Return that reason in the JSON body as "message".
+     */
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String, Object>> handleResponseStatus(
+            ResponseStatusException ex,
+            HttpServletRequest request) {
+
+        HttpStatusCode statusCode = ex.getStatusCode();
+        HttpStatus status = HttpStatus.resolve(statusCode.value());
+
+        if (status == null) {
+            status = HttpStatus.INTERNAL_SERVER_ERROR;
+        }
+
+        if (status.is5xxServerError()) {
+            log.error("Request failed on {}: {}",
+                    request.getRequestURI(), ex.getReason(), ex);
+        }
+
+        String message = ex.getReason() != null
+                ? ex.getReason()
+                : status.getReasonPhrase();
+
+        return build(status, message, request);
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)

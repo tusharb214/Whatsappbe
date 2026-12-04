@@ -1,6 +1,7 @@
 package com.sitegenius.whatsappbe.config;
 
 import com.sitegenius.whatsappbe.security.JwtAuthenticationFilter;
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -56,6 +57,13 @@ public class SecurityConfig {
                 )
 
                 .authorizeHttpRequests(auth -> auth
+
+                        // Spring's internal error forward (/error).
+                        // Without this, any 400/404/409/500 thrown by a
+                        // controller or service reaches the browser as 403.
+                        // This does NOT open any API endpoint.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/error").permitAll()
 
                         // Swagger
                         .requestMatchers(

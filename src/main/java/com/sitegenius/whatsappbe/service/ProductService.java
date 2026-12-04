@@ -16,16 +16,22 @@ import com.sitegenius.whatsappbe.repository.ProductRepository;
 import com.sitegenius.whatsappbe.repository.UserRepository;
 import com.sitegenius.whatsappbe.service.WhatsAppCloudApiService;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
 public class ProductService {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(ProductService.class);
 
     private final ProductRepository productRepository;
     private final OrganizationRepository organizationRepository;
@@ -161,17 +167,12 @@ public class ProductService {
                 productRepository.save(
                         product
                 );
-        String metaProductId =
-                whatsAppCloudApiService.createMetaCatalogProduct(
-                        savedProduct
-                );
 
-        savedProduct.setMetaProductId(
-                metaProductId
-        );
-
-        savedProduct.setMetaRetailerId(
-                savedProduct.getSku()
+        // Save first, then sync to this organization's Meta catalog.
+        // A Meta problem never cancels the product save: the result is
+        // stored in meta_sync_status / meta_sync_error instead.
+        syncToMetaCatalog(
+                savedProduct
         );
 
         savedProduct =
@@ -675,6 +676,12 @@ public class ProductService {
 
                 product.getMetaRetailerId(),
 
+                product.getMetaSyncStatus(),
+
+                product.getMetaSyncError(),
+
+                product.getMetaSyncedAt(),
+
                 product.getCreatedAt(),
 
                 product.getUpdatedAt()
@@ -738,19 +745,54 @@ public class ProductService {
             );
         }
 
-        String metaProductId =
-                whatsAppCloudApiService
-                        .createMetaCatalogProduct(product);
-
-        product.setMetaProductId(metaProductId);
-
-        product.setMetaRetailerId(
-                product.getSku()
-        );
+        // Result (SYNCED / FAILED / NOT_CONFIGURED + reason) is stored
+        // on the product and returned to the caller.
+        syncToMetaCatalog(product);
 
         Product savedProduct =
                 productRepository.save(product);
 
         return toResponse(savedProduct);
     }
-}
+
+    // =========================
+    // META CATALOG SYNC (per organization)
+    // =========================
+
+    private void syncToMetaCatalog(Product product) {
+
+        try {
+            String metaProductId =
+                    whatsAppCloudApiService
+                            .createMetaCatalogProduct(product);
+
+            product.setMetaProductId(metaProductId);
+            product.setMetaRetailerId(product.getSku());
+            product.setMetaSyncStatus(Product.META_SYNC_SYNCED);
+            product.setMetaSyncError(null);
+            product.setMetaSyncedAt(LocalDateTime.now());
+
+        } catch (CatalogSettingsService.CatalogNotConfiguredException exception) {
+
+            product.setMetaSyncStatus(Product.META_SYNC_NOT_CONFIGURED);
+            product.setMetaSyncError(truncate(exception.getMessage()));
+
+        } catch (Exception exception) {
+
+            log.warn("Meta catalog sync failed for product {} (organization {}): {}",
+                    product.getId(),
+                    product.getOrganization() == null ? null : product.getOrganization().getId(),
+                    exception.getMessage());
+
+            product.setMetaSyncStatus(Product.META_SYNC_FAILED);
+            product.setMetaSyncError(truncate(exception.getMessage()));
+        }
+    }
+
+    private static String truncate(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= 1000 ? value : value.substring(0, 1000);
+    }
+}

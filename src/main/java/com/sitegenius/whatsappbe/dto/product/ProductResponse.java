@@ -35,9 +35,18 @@ public record ProductResponse(
 
         String metaRetailerId,
 
+        /*
+         * NOT_SYNCED | SYNCED | FAILED | NOT_CONFIGURED
+         */
+        String metaSyncStatus,
+
+        String metaSyncError,
+
+        LocalDateTime metaSyncedAt,
+
         LocalDateTime createdAt,
 
         LocalDateTime updatedAt
 
 ) {
-}
+}

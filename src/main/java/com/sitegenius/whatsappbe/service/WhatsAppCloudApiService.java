@@ -32,23 +32,21 @@ public class WhatsAppCloudApiService {
     @Value("${whatsapp.meta.graph-api-version:v23.0}")
     private String graphApiVersion;
 
-    @Value("${whatsapp.meta.catalog-id:}")
-    private String catalogId;
-
-
+    // Catalog id / catalog token are resolved PER ORGANIZATION through
+    // CatalogSettingsService. There is no application-wide catalog.
+    private final CatalogSettingsService catalogSettingsService;
 
     @Value("${whatsapp.meta.product-base-url:https://example.com/products}")
     private String productBaseUrl;
 
-    @Value("${whatsapp.meta.catalog-access-token:}")
-    private String catalogAccessToken;
-
     public WhatsAppCloudApiService(
             WhatsAppNumberRepository whatsAppNumberRepository,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            CatalogSettingsService catalogSettingsService) {
 
         this.whatsAppNumberRepository = whatsAppNumberRepository;
         this.objectMapper = objectMapper;
+        this.catalogSettingsService = catalogSettingsService;
         this.restClient = RestClient.builder().build();
     }
 
@@ -339,12 +337,18 @@ public class WhatsAppCloudApiService {
         if (product == null) {
             throw new RuntimeException("Product is required");
         }
-        if (catalogId == null || catalogId.isBlank()) {
-            throw new RuntimeException("Meta Catalog ID is missing");
+        if (product.getOrganization() == null || product.getOrganization().getId() == null) {
+            throw new RuntimeException("Product organization is required");
         }
-        if (catalogAccessToken == null || catalogAccessToken.isBlank()) {
-            throw new RuntimeException("Meta Catalog access token is missing");
-        }
+
+        // Catalog of the organization that owns this product.
+        // Throws CatalogSettingsService.CatalogNotConfiguredException
+        // when that organization has not connected a catalog.
+        CatalogSettingsService.CatalogConnection connection =
+                catalogSettingsService.resolveConnection(product.getOrganization().getId());
+        String catalogId = connection.catalogId();
+        String catalogAccessToken = connection.accessToken();
+
         if (product.getSku() == null || product.getSku().isBlank()) {
             throw new RuntimeException("Product SKU is required for Meta Catalog");
         }
@@ -397,13 +401,11 @@ public class WhatsAppCloudApiService {
 
 
 
-    public JsonNode getConfiguredMetaCatalog() {
-        if (catalogId == null || catalogId.isBlank()) {
-            throw new RuntimeException("Meta Catalog ID is missing");
-        }
-        if (catalogAccessToken == null || catalogAccessToken.isBlank()) {
-            throw new RuntimeException("Meta Catalog access token is missing");
-        }
+    public JsonNode getConfiguredMetaCatalog(Long organizationId) {
+        CatalogSettingsService.CatalogConnection connection =
+                catalogSettingsService.resolveConnection(organizationId);
+        String catalogId = connection.catalogId();
+        String catalogAccessToken = connection.accessToken();
 
         String url = graphApiUrl + "/" + graphApiVersion
                 + "/" + catalogId + "?fields=id,name,product_count";
@@ -423,13 +425,11 @@ public class WhatsAppCloudApiService {
         }
     }
 
-    public JsonNode getConfiguredMetaCatalogProducts() {
-        if (catalogId == null || catalogId.isBlank()) {
-            throw new RuntimeException("Meta Catalog ID is missing");
-        }
-        if (catalogAccessToken == null || catalogAccessToken.isBlank()) {
-            throw new RuntimeException("Meta Catalog access token is missing");
-        }
+    public JsonNode getConfiguredMetaCatalogProducts(Long organizationId) {
+        CatalogSettingsService.CatalogConnection connection =
+                catalogSettingsService.resolveConnection(organizationId);
+        String catalogId = connection.catalogId();
+        String catalogAccessToken = connection.accessToken();
 
         String url = graphApiUrl + "/" + graphApiVersion
                 + "/" + catalogId
@@ -1094,13 +1094,9 @@ public class WhatsAppCloudApiService {
             );
         }
 
-        if (catalogId == null ||
-                catalogId.isBlank()) {
-
-            throw new RuntimeException(
-                    "Meta Catalog ID is missing"
-            );
-        }
+        // Catalog of the organization that is sending.
+        String catalogId =
+                catalogSettingsService.resolveCatalogId(organizationId);
 
         if (product.getMetaRetailerId() == null ||
                 product.getMetaRetailerId().isBlank()) {
@@ -1265,9 +1261,9 @@ public class WhatsAppCloudApiService {
             throw new RuntimeException("Customer phone number is required");
         }
 
-        if (catalogId == null || catalogId.isBlank()) {
-            throw new RuntimeException("Meta Catalog ID is missing");
-        }
+        // Catalog of the organization that is sending.
+        String catalogId =
+                catalogSettingsService.resolveCatalogId(organizationId);
 
         if (products == null || products.isEmpty()) {
             throw new RuntimeException("No products available to send");
@@ -1909,4 +1905,4 @@ public class WhatsAppCloudApiService {
             );
         }
     }
-}
+}

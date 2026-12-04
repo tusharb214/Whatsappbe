@@ -16,6 +16,11 @@ import java.time.LocalDateTime;
 )
 public class Product {
 
+    public static final String META_SYNC_NOT_SYNCED = "NOT_SYNCED";
+    public static final String META_SYNC_SYNCED = "SYNCED";
+    public static final String META_SYNC_FAILED = "FAILED";
+    public static final String META_SYNC_NOT_CONFIGURED = "NOT_CONFIGURED";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -71,6 +76,20 @@ public class Product {
 
     @Column(name = "meta_retailer_id", length = 100)
     private String metaRetailerId;
+
+    /*
+     * Result of the last sync to THIS organization's Meta catalog.
+     * NOT_SYNCED | SYNCED | FAILED | NOT_CONFIGURED
+     * The product is always saved, even when the sync fails.
+     */
+    @Column(name = "meta_sync_status", nullable = false, length = 20)
+    private String metaSyncStatus = META_SYNC_NOT_SYNCED;
+
+    @Column(name = "meta_sync_error", length = 1000)
+    private String metaSyncError;
+
+    @Column(name = "meta_synced_at")
+    private LocalDateTime metaSyncedAt;
     // =========================================================
     // TIMESTAMPS
     // =========================================================
@@ -93,6 +112,10 @@ public class Product {
 
         createdAt = now;
         updatedAt = now;
+
+        if (metaSyncStatus == null || metaSyncStatus.isBlank()) {
+            metaSyncStatus = META_SYNC_NOT_SYNCED;
+        }
     }
 
     // =========================================================
@@ -237,5 +260,35 @@ public class Product {
 
     public LocalDateTime getUpdatedAt() {
         return updatedAt;
+    }
+
+    public String getMetaSyncStatus() {
+        return metaSyncStatus;
+    }
+
+    public void setMetaSyncStatus(
+            String metaSyncStatus
+    ) {
+        this.metaSyncStatus = metaSyncStatus;
+    }
+
+    public String getMetaSyncError() {
+        return metaSyncError;
+    }
+
+    public void setMetaSyncError(
+            String metaSyncError
+    ) {
+        this.metaSyncError = metaSyncError;
+    }
+
+    public LocalDateTime getMetaSyncedAt() {
+        return metaSyncedAt;
+    }
+
+    public void setMetaSyncedAt(
+            LocalDateTime metaSyncedAt
+    ) {
+        this.metaSyncedAt = metaSyncedAt;
     }
 }

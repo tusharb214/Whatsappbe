@@ -72,21 +72,40 @@ public class CatalogueController {
         );
     }
 
-    // GET CONFIGURED META CATALOG
+    // GET THIS ORGANIZATION'S META CATALOG
     @GetMapping("/meta")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
-    public ResponseEntity<JsonNode> getMetaCatalog() {
+    public ResponseEntity<JsonNode> getMetaCatalog(
+            Authentication authentication
+    ) {
         return ResponseEntity.ok(
-                whatsAppCloudApiService.getConfiguredMetaCatalog()
+                whatsAppCloudApiService.getConfiguredMetaCatalog(
+                        organizationId(authentication)
+                )
         );
     }
 
-    // GET PRODUCTS FROM CONFIGURED META CATALOG
+    // GET PRODUCTS FROM THIS ORGANIZATION'S META CATALOG
     @GetMapping("/meta/products")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
-    public ResponseEntity<JsonNode> getMetaCatalogProducts() {
+    public ResponseEntity<JsonNode> getMetaCatalogProducts(
+            Authentication authentication
+    ) {
         return ResponseEntity.ok(
-                whatsAppCloudApiService.getConfiguredMetaCatalogProducts()
+                whatsAppCloudApiService.getConfiguredMetaCatalogProducts(
+                        organizationId(authentication)
+                )
         );
+    }
+
+    // Organization of the logged-in user (same lookup as PaymentSettingsController)
+    private Long organizationId(Authentication authentication) {
+        try {
+            Object details = authentication.getDetails();
+            Object value = details.getClass().getMethod("getOrganizationId").invoke(details);
+            return Long.valueOf(value.toString());
+        } catch (Exception e) {
+            throw new RuntimeException("Unable to determine organization from authentication", e);
+        }
     }
 }

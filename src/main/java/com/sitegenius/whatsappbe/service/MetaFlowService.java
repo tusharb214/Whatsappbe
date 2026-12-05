@@ -7,19 +7,23 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sitegenius.whatsappbe.entity.Flow;
 import com.sitegenius.whatsappbe.entity.FlowEdge;
 import com.sitegenius.whatsappbe.entity.FlowNode;
+import com.sitegenius.whatsappbe.entity.WhatsAppNumber;
 import com.sitegenius.whatsappbe.repository.FlowEdgeRepository;
 import com.sitegenius.whatsappbe.repository.FlowNodeRepository;
 import com.sitegenius.whatsappbe.repository.FlowRepository;
+import com.sitegenius.whatsappbe.repository.WhatsAppNumberRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -36,6 +40,7 @@ public class MetaFlowService {
 
     private final ObjectMapper objectMapper;
     private final WhatsAppCloudApiService whatsAppCloudApiService;
+    private final WhatsAppNumberRepository whatsAppNumberRepository;
 
     private final RestClient restClient = RestClient.builder().build();
 
@@ -45,19 +50,11 @@ public class MetaFlowService {
     @Value("${whatsapp.meta.graph-api-version:v23.0}")
     private String graphApiVersion;
 
-    @Value("${whatsapp.meta.waba-id:}")
-    private String wabaId;
-
     /*
-     * IMPORTANT:
-     * This token must be a Meta WhatsApp Business Management
-     * access token with required WABA permissions.
-     *
-     * Do NOT use the catalog token here unless it has the
-     * required WABA management permissions.
+     * WABA ID and access token are resolved PER ORGANIZATION from that
+     * organization's active WhatsApp number (see resolveCredentials).
+     * There is no application-wide WABA ID or token.
      */
-    @Value("${META_WHATSAPP_ACCESS_TOKEN:}")
-    private String accessToken;
 
 
     // =========================================================
@@ -185,7 +182,11 @@ public class MetaFlowService {
                         authentication
                 );
 
-        validateConfiguration();
+        // WABA + token of the organization that owns this flow
+        MetaCredentials credentials =
+                resolveCredentials(flow.getOrganizationId());
+        String wabaId = credentials.wabaId();
+        String accessToken = credentials.accessToken();
 
 
         // -----------------------------------------------------
@@ -392,7 +393,10 @@ public class MetaFlowService {
                         authentication
                 );
 
-        validateConfiguration();
+        // WABA + token of the organization that owns this flow
+        MetaCredentials credentials =
+                resolveCredentials(flow.getOrganizationId());
+        String accessToken = credentials.accessToken();
 
         /*
          * If this platform flow was already published,
@@ -1157,29 +1161,35 @@ public class MetaFlowService {
     // CONFIG VALIDATION
     // =========================================================
 
-    private void validateConfiguration() {
+    private record MetaCredentials(String wabaId, String accessToken) {
+    }
 
-        if (
-                wabaId == null
-                        ||
-                        wabaId.isBlank()
-        ) {
+    /**
+     * WABA ID + token of THIS organization, from its active WhatsApp number.
+     */
+    private MetaCredentials resolveCredentials(Long organizationId) {
 
-            throw new RuntimeException(
-                    "META WABA ID is not configured"
+        WhatsAppNumber number = whatsAppNumberRepository
+                .findFirstByOrganizationIdAndStatus(organizationId, "ACTIVE")
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Connect a WhatsApp number for this organization first."
+                ));
+
+        if (number.getWabaId() == null || number.getWabaId().isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "WhatsApp Business Account ID is missing for this organization's number."
             );
         }
 
-
-        if (
-                accessToken == null
-                        ||
-                        accessToken.isBlank()
-        ) {
-
-            throw new RuntimeException(
-                    "META_WHATSAPP_ACCESS_TOKEN is not configured"
+        if (number.getAccessToken() == null || number.getAccessToken().isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "WhatsApp access token is missing for this organization's number."
             );
         }
+
+        return new MetaCredentials(number.getWabaId().trim(), number.getAccessToken());
     }
 }

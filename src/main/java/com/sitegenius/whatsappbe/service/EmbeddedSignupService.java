@@ -3,10 +3,12 @@ package com.sitegenius.whatsappbe.service;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -28,7 +30,14 @@ public class EmbeddedSignupService {
     private String graphApiVersion;
 
     public EmbeddedSignupService() {
-        this.restClient = RestClient.builder().build();
+        // Timeouts so a slow Meta response can never hang the signup request.
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
+        requestFactory.setReadTimeout(Duration.ofSeconds(15));
+
+        this.restClient = RestClient.builder()
+                .requestFactory(requestFactory)
+                .build();
     }
 
     public String exchangeCodeForAccessToken(String code) {
@@ -106,5 +115,83 @@ public class EmbeddedSignupService {
                         String.valueOf(map.get("id"))
                 )
         );
+    }
+
+    // =========================================================
+    // ONBOARDING STEPS (each uses the organization's own token)
+    // =========================================================
+
+    /**
+     * Subscribe this app to the WABA's webhooks, so incoming messages and
+     * status updates of this organization reach the platform. Idempotent.
+     */
+    public void subscribeAppToWaba(String wabaId, String accessToken) {
+
+        String url = UriComponentsBuilder
+                .fromUriString(graphApiUrl)
+                .pathSegment(graphApiVersion, wabaId, "subscribed_apps")
+                .build()
+                .toUriString();
+
+        Map<?, ?> response = restClient.post()
+                .uri(url)
+                .headers(headers -> headers.setBearerAuth(accessToken))
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(Map.class);
+
+        if (response == null || !Boolean.TRUE.equals(response.get("success"))) {
+            throw new IllegalStateException("Meta did not confirm the webhook subscription.");
+        }
+    }
+
+    /**
+     * True when the phone number is already registered on the Cloud API
+     * (then it must NOT be registered again, so its PIN is never changed).
+     */
+    public boolean isRegisteredOnCloudApi(String phoneNumberId, String accessToken) {
+
+        String url = UriComponentsBuilder
+                .fromUriString(graphApiUrl)
+                .pathSegment(graphApiVersion, phoneNumberId)
+                .queryParam("fields", "platform_type")
+                .build()
+                .toUriString();
+
+        Map<?, ?> response = restClient.get()
+                .uri(url)
+                .headers(headers -> headers.setBearerAuth(accessToken))
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(Map.class);
+
+        return response != null
+                && "CLOUD_API".equalsIgnoreCase(String.valueOf(response.get("platform_type")));
+    }
+
+    /**
+     * Register the phone number for the Cloud API with a 6-digit PIN
+     * (becomes the number's two-step verification PIN).
+     */
+    public void registerPhoneNumber(String phoneNumberId, String accessToken, String pin) {
+
+        String url = UriComponentsBuilder
+                .fromUriString(graphApiUrl)
+                .pathSegment(graphApiVersion, phoneNumberId, "register")
+                .build()
+                .toUriString();
+
+        Map<?, ?> response = restClient.post()
+                .uri(url)
+                .headers(headers -> headers.setBearerAuth(accessToken))
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
+                .body(Map.of("messaging_product", "whatsapp", "pin", pin))
+                .retrieve()
+                .body(Map.class);
+
+        if (response == null || !Boolean.TRUE.equals(response.get("success"))) {
+            throw new IllegalStateException("Meta did not confirm the phone number registration.");
+        }
     }
 }

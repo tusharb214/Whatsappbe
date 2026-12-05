@@ -264,6 +264,41 @@ public class CatalogSettingsService {
         }
     }
 
+    /**
+     * Used right after Embedded Signup.
+     * Saves the catalog connected to THIS organization's WABA, but only when
+     * the organization has no catalog yet and exactly one catalog is found.
+     * Never overwrites an existing catalog connection.
+     *
+     * Intentionally NOT @Transactional (called from onboarding, which must
+     * never fail the signup).
+     *
+     * @return ALREADY_CONFIGURED | CONNECTED | ERROR | NONE_FOUND | MULTIPLE_FOUND
+     */
+    public String autoConnectFromWhatsApp(Long organizationId) {
+
+        OrganizationCatalogSettings existing = settingsRepository
+                .findByOrganizationId(organizationId)
+                .orElse(null);
+
+        if (existing != null && !isBlank(existing.getCatalogId())) {
+            return "ALREADY_CONFIGURED";
+        }
+
+        List<Map<String, String>> catalogs = detectFromWhatsApp(organizationId);
+
+        if (catalogs.isEmpty()) {
+            return "NONE_FOUND";
+        }
+        if (catalogs.size() > 1) {
+            return "MULTIPLE_FOUND";
+        }
+
+        Map<String, Object> result = save(organizationId, catalogs.get(0).get("id"), null, false);
+
+        return String.valueOf(result.get("status"));
+    }
+
     // =========================================================
     // INTERNAL
     // =========================================================

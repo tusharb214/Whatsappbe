@@ -1,6 +1,6 @@
 package com.sitegenius.whatsappbe.controller;
 
-import com.sitegenius.whatsappbe.service.WhatsAppWebhookService;
+import com.sitegenius.whatsappbe.service.WhatsAppWebhookDispatcher;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/webhook/whatsapp")
 public class WhatsAppWebhookController {
 
-    private final WhatsAppWebhookService webhookService;
+    private final WhatsAppWebhookDispatcher webhookDispatcher;
 
     @Value("${META_APP_SECRET:}")
     private String appSecret;
@@ -18,9 +18,9 @@ public class WhatsAppWebhookController {
     private String expectedVerifyToken;
 
     public WhatsAppWebhookController(
-            WhatsAppWebhookService webhookService) {
+            WhatsAppWebhookDispatcher webhookDispatcher) {
 
-        this.webhookService = webhookService;
+        this.webhookDispatcher = webhookDispatcher;
     }
 
     @GetMapping
@@ -50,7 +50,8 @@ public class WhatsAppWebhookController {
             return ResponseEntity.status(403).body("Invalid signature");
         }
 
-        webhookService.processWebhook(payload);
+        // Reply to Meta immediately; process in the background.
+        webhookDispatcher.dispatch(payload);
 
         return ResponseEntity.ok(
                 "EVENT_RECEIVED"

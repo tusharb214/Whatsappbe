@@ -99,6 +99,12 @@ public class FlowExecutionService {
             return;
         }
 
+        // Keyword triggers win; "Incoming Message" (any message) triggers are the fallback.
+        allNodes = allNodes.stream()
+                .sorted(java.util.Comparator.comparingInt(n ->
+                        n.getNodeType() == FlowNode.NodeType.KEYWORD_TRIGGER ? 0 : 1))
+                .toList();
+
         for (FlowNode triggerNode : allNodes) {
 
             Flow flow = findPublishedFlow(

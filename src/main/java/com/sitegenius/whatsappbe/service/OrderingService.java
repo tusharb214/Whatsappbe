@@ -65,6 +65,7 @@ public class OrderingService {
     private final FlowNodeRepository flowNodeRepository;
     private final ObjectMapper objectMapper;
     private final SubscriptionBenefitService subscriptionBenefitService;
+    private final WhatsAppMediaCache mediaCache;
 
     private final RestClient restClient = RestClient.builder().build();
 
@@ -685,7 +686,14 @@ public class OrderingService {
 
         if (headerImageUrl != null) {
             Map<String, String> image = new HashMap<>();
-            image.put("link", headerImageUrl);
+            // Prefer an already-uploaded media ID (delivered immediately);
+            // fall back to the link (previous behaviour) if upload fails.
+            try {
+                image.put("id", mediaCache.mediaIdFor(number, headerImageUrl));
+            } catch (Exception e) {
+                log.warn("Media upload failed, sending image link instead: {}", e.getMessage());
+                image.put("link", headerImageUrl);
+            }
             Map<String, Object> header = new HashMap<>();
             header.put("type", "image");
             header.put("image", image);

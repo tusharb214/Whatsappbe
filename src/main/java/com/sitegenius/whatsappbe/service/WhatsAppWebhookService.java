@@ -430,6 +430,19 @@ public class WhatsAppWebhookService {
         String normalizedStatus =
                 deliveryStatus.toUpperCase();
 
+        // Log Meta's reason for failed deliveries (error code, title,
+        // details). No tokens or message content are logged.
+        if ("FAILED".equals(normalizedStatus)) {
+            System.out.println(
+                    "WhatsApp delivery FAILED for "
+                            + whatsappMessageId
+                            + " to "
+                            + maskRecipient(status.path("recipient_id").asText(""))
+                            + ": "
+                            + status.path("errors").toString()
+            );
+        }
+
         switch (normalizedStatus) {
 
             case "SENT":
@@ -460,6 +473,7 @@ public class WhatsAppWebhookService {
             System.out.println(
                     "Message not found for WhatsApp status: "
                             + whatsappMessageId
+                            + " (status " + normalizedStatus + ")"
             );
 
             return;
@@ -642,5 +656,15 @@ public class WhatsAppWebhookService {
                 "[^0-9]",
                 ""
         );
+    }
+
+    /** e.g. 919876543210 -> 91******3210 (never log full customer numbers) */
+    private static String maskRecipient(String phone) {
+        if (phone == null || phone.length() < 6) {
+            return "****";
+        }
+        return phone.substring(0, 2)
+                + "*".repeat(phone.length() - 6)
+                + phone.substring(phone.length() - 4);
     }
 }

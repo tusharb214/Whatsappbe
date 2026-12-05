@@ -311,6 +311,31 @@ public class FlowExecutionService {
      *   "keywords": ["hi", "hello", "start"]
      * }
      */
+    /**
+     * Forgiving keyword normalization (applied to keyword AND message):
+     *  - lower case
+     *  - punctuation / emojis removed ("hi!" , "hi 👋" -> "hi")
+     *  - extra spaces removed
+     *  - repeated letters collapsed ("Hii", "hiiii" -> "hi"; "Hellooo" -> "helo",
+     *    and keyword "hello" -> "helo" too, so they match)
+     * Letters, combining marks (Marathi/Hindi vowel signs) and digits are kept.
+     * The WHOLE message must still match, so sentences do not trigger by accident.
+     */
+    private static String normalizeKeyword(String value) {
+
+        if (value == null) {
+            return "";
+        }
+
+        String text = value
+                .toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ")
+                .trim()
+                .replaceAll("\\s+", " ");
+
+        return text.replaceAll("(\\p{L})\\1+", "$1");
+    }
+
     private boolean matchesKeywordTrigger(
             FlowNode node,
             String messageText
@@ -334,16 +359,21 @@ public class FlowExecutionService {
             }
 
             String incoming =
-                    messageText.trim().toLowerCase();
+                    normalizeKeyword(messageText);
+
+            if (incoming.isEmpty()) {
+                return false;
+            }
 
             if (keywordsNode.isArray()) {
 
                 for (JsonNode keyword :
                         keywordsNode) {
 
-                    if (keyword.asText()
-                            .trim()
-                            .equalsIgnoreCase(incoming)) {
+                    String normalized = normalizeKeyword(keyword.asText());
+
+                    if (!normalized.isEmpty()
+                            && normalized.equals(incoming)) {
 
                         return true;
                     }
@@ -359,8 +389,10 @@ public class FlowExecutionService {
 
                 for (String keyword : values) {
 
-                    if (keyword.trim()
-                            .equalsIgnoreCase(incoming)) {
+                    String normalized = normalizeKeyword(keyword);
+
+                    if (!normalized.isEmpty()
+                            && normalized.equals(incoming)) {
 
                         return true;
                     }

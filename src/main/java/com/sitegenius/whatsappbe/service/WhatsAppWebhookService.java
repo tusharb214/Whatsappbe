@@ -29,6 +29,7 @@ public class WhatsAppWebhookService {
     private final OrderingService orderingService;
     private final SubscriptionFlowService subscriptionFlowService;
     private final AccessControlService accessControlService;
+    private final WalletService walletService;
 
     public WhatsAppWebhookService(
             ObjectMapper objectMapper,
@@ -39,7 +40,8 @@ public class WhatsAppWebhookService {
             MessageRepository messageRepository,
             OrderingService orderingService,
             SubscriptionFlowService subscriptionFlowService,
-            AccessControlService accessControlService) {
+            AccessControlService accessControlService,
+            WalletService walletService) {
 
         this.objectMapper = objectMapper;
         this.whatsAppNumberRepository = whatsAppNumberRepository;
@@ -50,6 +52,7 @@ public class WhatsAppWebhookService {
         this.orderingService = orderingService;
         this.subscriptionFlowService = subscriptionFlowService;
         this.accessControlService = accessControlService;
+        this.walletService = walletService;
     }
 
     // =========================================================
@@ -447,6 +450,14 @@ public class WhatsAppWebhookService {
 
         String normalizedStatus =
                 deliveryStatus.toUpperCase();
+
+        // Wallet: deduct the rate-card price once per billable, delivered
+        // message. Never blocks status handling if it fails.
+        try {
+            walletService.chargeForStatus(organization.getId(), status);
+        } catch (Exception walletError) {
+            System.out.println("Wallet charge failed for " + whatsappMessageId + ": " + walletError.getMessage());
+        }
 
         // Log Meta's reason for failed deliveries (error code, title,
         // details). No tokens or message content are logged.

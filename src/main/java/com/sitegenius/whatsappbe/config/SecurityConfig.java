@@ -87,7 +87,9 @@ public class SecurityConfig {
                                 "/api/webhook/whatsapp",
                                 "/api/webhook/razorpay/**",
                                 // Shopify webhooks: protected by the store's HMAC signature
-                                "/api/webhooks/shopify/**"
+                                "/api/webhooks/shopify/**",
+                                // Wallet recharges: protected by SiteGenius' Razorpay webhook signature
+                                "/api/webhooks/platform-razorpay"
                         ).permitAll()
 
 

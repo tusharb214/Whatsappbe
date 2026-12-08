@@ -1,7 +1,6 @@
 package com.sitegenius.whatsappbe.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -46,19 +45,13 @@ public class WalletService {
     private final PlatformRazorpayClient razorpay;
     private final TransactionTemplate tx;
     private final TransactionTemplate txNew;
+    private final PlatformSettingsService settings;
 
-    @Value("${PLATFORM_WALLET_MIN_RECHARGE:100}")
-    private BigDecimal minRecharge;
-
-    @Value("${PLATFORM_WALLET_MAX_RECHARGE:500000}")
-    private BigDecimal maxRecharge;
-
-    @Value("${PLATFORM_WALLET_CURRENCY:INR}")
-    private String walletCurrency;
-
-    public WalletService(JdbcTemplate jdbc, PlatformRazorpayClient razorpay, PlatformTransactionManager transactionManager) {
+    public WalletService(JdbcTemplate jdbc, PlatformRazorpayClient razorpay, PlatformSettingsService settings,
+                         PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
         this.razorpay = razorpay;
+        this.settings = settings;
         this.tx = new TransactionTemplate(transactionManager);
         this.txNew = new TransactionTemplate(transactionManager);
         this.txNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -231,8 +224,8 @@ public class WalletService {
         m.put("monthSpent", month.get("spent"));
         m.put("monthMessages", ((Number) month.get("messages")).longValue());
         m.put("rechargeEnabled", razorpay.isConfigured());
-        m.put("minRecharge", minRecharge);
-        m.put("maxRecharge", maxRecharge);
+        m.put("minRecharge", settings.getDecimal(PlatformSettingsService.WALLET_MIN_RECHARGE));
+        m.put("maxRecharge", settings.getDecimal(PlatformSettingsService.WALLET_MAX_RECHARGE));
         m.put("updatedAt", dateTimeText(w.get("updated_at")));
         return m;
     }
@@ -280,7 +273,7 @@ public class WalletService {
                 Map<String, Object> n = new LinkedHashMap<>();
                 n.put("countryPrefix", prefix);
                 n.put("category", category);
-                n.put("currency", walletCurrency);
+                n.put("currency", settings.walletCurrency());
                 return n;
             });
             m.put("price", rs.getBigDecimal("sell_price"));
@@ -302,14 +295,16 @@ public class WalletService {
             throw bad("Amount can have at most 2 decimals");
         }
         BigDecimal rupees = amount.setScale(2, RoundingMode.UNNECESSARY);
-        if (rupees.compareTo(minRecharge) < 0) {
+        BigDecimal minRecharge = settings.getDecimal(PlatformSettingsService.WALLET_MIN_RECHARGE);
+        BigDecimal maxRecharge = settings.getDecimal(PlatformSettingsService.WALLET_MAX_RECHARGE);
+        if (minRecharge != null && rupees.compareTo(minRecharge) < 0) {
             throw bad("Minimum recharge is " + minRecharge.stripTrailingZeros().toPlainString());
         }
-        if (rupees.compareTo(maxRecharge) > 0) {
+        if (maxRecharge != null && rupees.compareTo(maxRecharge) > 0) {
             throw bad("Maximum recharge is " + maxRecharge.stripTrailingZeros().toPlainString());
         }
         long paise = rupees.movePointRight(2).longValueExact();
-        String currency = walletCurrency.trim().toUpperCase(Locale.ROOT);
+        String currency = settings.walletCurrency();
 
         JsonNode order = razorpay.createOrder(paise, currency,
                 "wallet_" + organizationId + "_" + System.currentTimeMillis(),
@@ -689,7 +684,7 @@ public class WalletService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("from", start.toString());
         m.put("to", end.toString());
-        m.put("currency", walletCurrency);
+        m.put("currency", settings.walletCurrency());
         m.put("totals", totals);
         m.put("organizations", organizations);
         m.put("categories", categories);
@@ -703,7 +698,7 @@ public class WalletService {
     private void ensureWallet(Long organizationId) {
         jdbc.update("""
                 insert ignore into organization_wallets (organization_id, balance, currency, credit_limit, created_at)
-                values (?, 0, ?, 0, ?)""", organizationId, walletCurrency.trim().toUpperCase(Locale.ROOT), now());
+                values (?, 0, ?, 0, ?)""", organizationId, settings.walletCurrency(), now());
     }
 
     /** Must run inside a transaction: locks the wallet row until commit. */
@@ -798,7 +793,7 @@ public class WalletService {
     }
 
     private String currency(String value) {
-        String c = value == null || value.isBlank() ? walletCurrency : value.trim();
+        String c = value == null || value.isBlank() ? settings.walletCurrency() : value.trim();
         c = c.toUpperCase(Locale.ROOT);
         if (!c.matches("^[A-Z]{3}$")) {
             throw bad("Currency must be a 3-letter code like INR");

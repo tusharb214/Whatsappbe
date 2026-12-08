@@ -2,7 +2,6 @@ package com.sitegenius.whatsappbe.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,8 +23,8 @@ import java.util.Map;
  * SiteGenius' OWN Razorpay account, used only for wallet recharges.
  * (Each organization's Razorpay settings for its own customers are separate.)
  *
- * Keys come from the environment (.env), never from code:
- *   PLATFORM_RAZORPAY_KEY_ID, PLATFORM_RAZORPAY_KEY_SECRET, PLATFORM_RAZORPAY_WEBHOOK_SECRET
+ * Keys are entered by the super admin on the Platform settings page and read from
+ * platform_settings (secrets stored encrypted). Nothing is in code or .env.
  */
 @Component
 public class PlatformRazorpayClient {
@@ -35,26 +34,38 @@ public class PlatformRazorpayClient {
     private final RestClient restClient = RestClient.builder().build();
     private final ObjectMapper objectMapper;
 
-    @Value("${PLATFORM_RAZORPAY_KEY_ID:}")
-    private String keyId;
+    private final PlatformSettingsService settings;
 
-    @Value("${PLATFORM_RAZORPAY_KEY_SECRET:}")
-    private String keySecret;
-
-    @Value("${PLATFORM_RAZORPAY_WEBHOOK_SECRET:}")
-    private String webhookSecret;
-
-    public PlatformRazorpayClient(ObjectMapper objectMapper) {
+    public PlatformRazorpayClient(ObjectMapper objectMapper, PlatformSettingsService settings) {
         this.objectMapper = objectMapper;
+        this.settings = settings;
+    }
+
+    private String keySecret() {
+        return settings.get(PlatformSettingsService.RAZORPAY_KEY_SECRET);
+    }
+
+    private String webhookSecret() {
+        return settings.get(PlatformSettingsService.RAZORPAY_WEBHOOK_SECRET);
     }
 
     public boolean isConfigured() {
-        return notBlank(keyId) && notBlank(keySecret);
+        return notBlank(keyId()) && notBlank(keySecret());
     }
 
     /** Public key id, needed by Razorpay Checkout in the browser. Not a secret. */
     public String keyId() {
-        return keyId;
+        return settings.get(PlatformSettingsService.RAZORPAY_KEY_ID);
+    }
+
+    /** One harmless read call (list 1 order) to check the saved keys. */
+    public void testConnection() {
+        requireConfigured();
+        call(() -> restClient.get()
+                .uri(API + "/orders?count=1")
+                .header(HttpHeaders.AUTHORIZATION, basic())
+                .retrieve()
+                .body(String.class));
     }
 
     /** Creates a Razorpay order. amountPaise = rupees x 100. */
@@ -97,18 +108,20 @@ public class PlatformRazorpayClient {
 
     /** Checkout handler signature: HMAC_SHA256(order_id + "|" + payment_id, key_secret). */
     public boolean isCheckoutSignatureValid(String orderId, String paymentId, String signature) {
-        if (!notBlank(keySecret) || orderId == null || paymentId == null || signature == null) {
+        String secret = keySecret();
+        if (!notBlank(secret) || orderId == null || paymentId == null || signature == null) {
             return false;
         }
-        return constantTimeEquals(hmacHex(orderId + "|" + paymentId, keySecret), signature);
+        return constantTimeEquals(hmacHex(orderId + "|" + paymentId, secret), signature);
     }
 
     /** Webhook signature: HMAC_SHA256(raw body, webhook secret). */
     public boolean isWebhookSignatureValid(String rawBody, String signature) {
-        if (!notBlank(webhookSecret) || rawBody == null || signature == null) {
+        String secret = webhookSecret();
+        if (!notBlank(secret) || rawBody == null || signature == null) {
             return false;
         }
-        return constantTimeEquals(hmacHex(rawBody, webhookSecret), signature);
+        return constantTimeEquals(hmacHex(rawBody, secret), signature);
     }
 
     // ---------------------------------------------------------
@@ -149,7 +162,7 @@ public class PlatformRazorpayClient {
 
     private String basic() {
         return "Basic " + Base64.getEncoder()
-                .encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
+                .encodeToString((keyId() + ":" + keySecret()).getBytes(StandardCharsets.UTF_8));
     }
 
     private static String hmacHex(String data, String secret) {

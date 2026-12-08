@@ -41,6 +41,10 @@ public class PlatformSettingsService {
     public static final String FALLBACK_STOP_KEYWORDS = "STOP,UNSUBSCRIBE,STOP PROMOTIONS";
     public static final String FALLBACK_START_KEYWORDS = "START,SUBSCRIBE";
 
+    /** Campaign messages sent per second across the platform (Meta's default limit is 80/s per number). */
+    public static final String CAMPAIGN_SEND_RATE_PER_SECOND = "CAMPAIGN_SEND_RATE_PER_SECOND";
+    public static final int FALLBACK_CAMPAIGN_SEND_RATE = 10;
+
     /** Used only while no window has been saved. */
     public static final int FALLBACK_META_COST_WINDOW_DAYS = 30;
 
@@ -88,6 +92,11 @@ public class PlatformSettingsService {
     public int metaCostWindowDays() {
         BigDecimal v = getDecimal(META_COST_WINDOW_DAYS);
         return v == null || v.intValue() < 1 ? FALLBACK_META_COST_WINDOW_DAYS : Math.min(v.intValue(), 90);
+    }
+
+    public int campaignSendRatePerSecond() {
+        BigDecimal v = getDecimal(CAMPAIGN_SEND_RATE_PER_SECOND);
+        return v == null || v.intValue() < 1 ? FALLBACK_CAMPAIGN_SEND_RATE : Math.min(v.intValue(), 80);
     }
 
     /** For values the system writes itself (sync status). Not for secrets. */
@@ -146,7 +155,8 @@ public class PlatformSettingsService {
                               String walletMinRecharge, String walletMaxRecharge, String walletCurrency,
                               String metaCostWindowDays,
                               String consentStopKeywords, String consentStartKeywords,
-                              String consentStopReply, String consentStartReply) {
+                              String consentStopReply, String consentStartReply,
+                              String campaignSendRatePerSecond) {
     }
 
     /** What the settings page shows. Secrets only as "saved or not". */
@@ -174,6 +184,8 @@ public class PlatformSettingsService {
         m.put("consentStartKeywordsInUse", notBlank(v.get(CONSENT_START_KEYWORDS)) ? v.get(CONSENT_START_KEYWORDS) : FALLBACK_START_KEYWORDS);
         m.put("consentStopReply", v.get(CONSENT_STOP_REPLY));
         m.put("consentStartReply", v.get(CONSENT_START_REPLY));
+        m.put("campaignSendRatePerSecond", v.get(CAMPAIGN_SEND_RATE_PER_SECOND));
+        m.put("campaignSendRateInUse", campaignSendRatePerSecond());
         m.put("encryptionReady", secretCrypto.isReady());
         m.put("rechargeReady", notBlank(keyId) && notBlank(v.get(RAZORPAY_KEY_SECRET)));
 
@@ -234,6 +246,11 @@ public class PlatformSettingsService {
             }
         }
 
+        String rate = r.campaignSendRatePerSecond() == null ? null : r.campaignSendRatePerSecond().trim();
+        if (rate != null && !rate.isEmpty() && !rate.matches("^([1-9]|[1-7][0-9]|80)$")) {
+            throw bad("Campaign speed must be 1 to 80 messages per second");
+        }
+
         // ---- write ----
         if (keyId != null) {
             put(RAZORPAY_KEY_ID, keyId, userId);
@@ -259,6 +276,9 @@ public class PlatformSettingsService {
         }
         if (window != null) {
             put(META_COST_WINDOW_DAYS, window, userId);
+        }
+        if (rate != null) {
+            put(CAMPAIGN_SEND_RATE_PER_SECOND, rate, userId);
         }
         if (r.consentStopKeywords() != null) {
             put(CONSENT_STOP_KEYWORDS, r.consentStopKeywords().trim(), userId);

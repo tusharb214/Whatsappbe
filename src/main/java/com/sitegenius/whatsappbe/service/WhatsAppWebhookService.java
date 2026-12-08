@@ -33,6 +33,7 @@ public class WhatsAppWebhookService {
     private final WhatsAppTemplateService templateService;
     private final MarketingConsentService marketingConsentService;
     private final WhatsAppCloudApiService whatsAppCloudApiService;
+    private final CampaignService campaignService;
 
     public WhatsAppWebhookService(
             ObjectMapper objectMapper,
@@ -47,7 +48,8 @@ public class WhatsAppWebhookService {
             WalletService walletService,
             WhatsAppTemplateService templateService,
             MarketingConsentService marketingConsentService,
-            WhatsAppCloudApiService whatsAppCloudApiService) {
+            WhatsAppCloudApiService whatsAppCloudApiService,
+            CampaignService campaignService) {
 
         this.objectMapper = objectMapper;
         this.whatsAppNumberRepository = whatsAppNumberRepository;
@@ -62,6 +64,7 @@ public class WhatsAppWebhookService {
         this.templateService = templateService;
         this.marketingConsentService = marketingConsentService;
         this.whatsAppCloudApiService = whatsAppCloudApiService;
+        this.campaignService = campaignService;
     }
 
     // =========================================================
@@ -501,6 +504,13 @@ public class WhatsAppWebhookService {
             walletService.chargeForStatus(organization.getId(), status);
         } catch (Exception walletError) {
             System.out.println("Wallet charge failed for " + whatsappMessageId + ": " + walletError.getMessage());
+        }
+
+        // Campaign recipient: sent / delivered / read / failed (+ opt-out on Meta 131050)
+        try {
+            campaignService.applyStatus(organization.getId(), status);
+        } catch (Exception campaignError) {
+            System.out.println("Campaign status update failed for " + whatsappMessageId + ": " + campaignError.getMessage());
         }
 
         // Log Meta's reason for failed deliveries (error code, title,

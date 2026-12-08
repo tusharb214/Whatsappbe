@@ -263,7 +263,11 @@ public class OrderingService {
                     new String[]{PREFIX + "add:" + p.getId(), "Add to cart"},
                     new String[]{PREFIX + "checkout", "View cart"}
             );
-            sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
+            // Product with extra photos/videos: one swipeable carousel instead of one photo
+            if (!sendProductCarousel(orgId, phone, p, body.toString(),
+                    new String[]{PREFIX + "checkout", "View cart"})) {
+                sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
+            }
             sent++;
         }
 
@@ -295,7 +299,8 @@ public class OrderingService {
 
         // Main photo + extra photos/videos as one swipeable carousel.
         // Falls back to the normal product card below if it can't be sent.
-        if (sendProductCarousel(orgId, phone, p, body.toString())) {
+        if (sendProductCarousel(orgId, phone, p, body.toString(),
+                new String[]{PREFIX + "cat:" + catIdOf(p), "Back"})) {
             return;
         }
 
@@ -307,10 +312,12 @@ public class OrderingService {
     // =========================================================
 
     /**
+     * secondButton: {id, label} shown next to "Add to cart" on every card
+     * (e.g. View cart in the product list, Back in the product detail).
      * @return true if the carousel was sent; false means "send the normal card".
      * Never throws.
      */
-    private boolean sendProductCarousel(Long orgId, String phone, Product p, String body) {
+    private boolean sendProductCarousel(Long orgId, String phone, Product p, String body, String[] secondButton) {
         try {
             List<String[]> media = new ArrayList<>(); // {"image"|"video", url}
 
@@ -343,10 +350,10 @@ public class OrderingService {
 
             try {
                 // Uploaded media IDs (fast delivery) for images
-                postCarousel(number, phone, p, body, media, true);
+                postCarousel(number, phone, p, body, media, secondButton, true);
             } catch (Exception first) {
                 log.warn("Carousel with media IDs failed, retrying with links: {}", first.getMessage());
-                postCarousel(number, phone, p, body, media, false);
+                postCarousel(number, phone, p, body, media, secondButton, false);
             }
             return true;
 
@@ -362,10 +369,10 @@ public class OrderingService {
             Product p,
             String body,
             List<String[]> media,
+            String[] secondButton,
             boolean useMediaIds
     ) {
         String cardText = cut("*" + p.getName() + "*\n" + money(p, p.getPrice()), 160);
-        Long categoryId = catIdOf(p);
 
         List<Map<String, Object>> cards = new ArrayList<>();
         for (int i = 0; i < media.size(); i++) {
@@ -391,7 +398,7 @@ public class OrderingService {
             // The trailing ":<card>" keeps IDs unique; handle() ignores it.
             List<Map<String, Object>> buttons = List.of(
                     quickReply(PREFIX + "add:" + p.getId() + ":" + i, "Add to cart"),
-                    quickReply(PREFIX + "cat:" + categoryId + ":" + i, "Back")
+                    quickReply(secondButton[0] + ":" + i, secondButton[1])
             );
 
             Map<String, Object> cardAction = new HashMap<>();

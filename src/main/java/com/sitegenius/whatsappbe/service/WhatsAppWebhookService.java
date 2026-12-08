@@ -30,6 +30,9 @@ public class WhatsAppWebhookService {
     private final SubscriptionFlowService subscriptionFlowService;
     private final AccessControlService accessControlService;
     private final WalletService walletService;
+    private final WhatsAppTemplateService templateService;
+    private final MarketingConsentService marketingConsentService;
+    private final WhatsAppCloudApiService whatsAppCloudApiService;
 
     public WhatsAppWebhookService(
             ObjectMapper objectMapper,
@@ -41,7 +44,10 @@ public class WhatsAppWebhookService {
             OrderingService orderingService,
             SubscriptionFlowService subscriptionFlowService,
             AccessControlService accessControlService,
-            WalletService walletService) {
+            WalletService walletService,
+            WhatsAppTemplateService templateService,
+            MarketingConsentService marketingConsentService,
+            WhatsAppCloudApiService whatsAppCloudApiService) {
 
         this.objectMapper = objectMapper;
         this.whatsAppNumberRepository = whatsAppNumberRepository;
@@ -53,6 +59,9 @@ public class WhatsAppWebhookService {
         this.subscriptionFlowService = subscriptionFlowService;
         this.accessControlService = accessControlService;
         this.walletService = walletService;
+        this.templateService = templateService;
+        this.marketingConsentService = marketingConsentService;
+        this.whatsAppCloudApiService = whatsAppCloudApiService;
     }
 
     // =========================================================
@@ -83,6 +92,17 @@ public class WhatsAppWebhookService {
                 for (JsonNode change : changes) {
 
                     JsonNode value = change.path("value");
+
+                    // Template approved / rejected / paused (no phone number in this event;
+                    // entry.id is the WhatsApp Business Account id).
+                    if ("message_template_status_update".equals(change.path("field").asText())) {
+                        try {
+                            templateService.applyStatusUpdate(entry.path("id").asText(""), value);
+                        } catch (Exception templateError) {
+                            System.out.println("Template status update failed: " + templateError.getMessage());
+                        }
+                        continue;
+                    }
 
                     JsonNode metadata = value.path("metadata");
 
@@ -345,6 +365,30 @@ public class WhatsAppWebhookService {
 
         conversationRepository.save(conversation);
 
+
+        // =====================================================
+        // MARKETING CONSENT: STOP / START keywords and the
+        // opt-out button. Handled here; no automation runs.
+        // =====================================================
+        MarketingConsentService.Action consentAction = MarketingConsentService.Action.NONE;
+        try {
+            consentAction = marketingConsentService.handleIncoming(
+                    organization.getId(), contact.getId(), messageType, whatsappMessage, messageText, whatsappMessageId);
+        } catch (Exception consentError) {
+            System.out.println("Consent handling failed: " + consentError.getMessage());
+        }
+        if (consentAction != MarketingConsentService.Action.NONE) {
+            String reply = marketingConsentService.replyFor(consentAction);
+            if (reply != null) {
+                try {
+                    whatsAppCloudApiService.sendTextMessage(organization.getId(), from, reply);
+                } catch (Exception replyError) {
+                    System.out.println("Consent confirmation not sent: " + replyError.getMessage());
+                }
+            }
+            System.out.println("Marketing consent " + consentAction + " for contact " + contact.getId());
+            return;
+        }
 
         // =========================================================
 // FLOW AUTOMATION

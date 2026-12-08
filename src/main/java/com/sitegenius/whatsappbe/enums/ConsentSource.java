@@ -41,5 +41,11 @@ public enum ConsentSource {
     // ----- Internal -----
 
     /** Dashboard admin marked the customer as opted out (admins cannot opt customers in). */
-    ADMIN
+    ADMIN,
+
+    /** Dashboard admin confirmed the customer agreed (e.g. signed form, verbal consent). */
+    ADMIN_OPT_IN,
+
+    /** Imported from a CSV file with an opt-in column. */
+    CSV_IMPORT
 }

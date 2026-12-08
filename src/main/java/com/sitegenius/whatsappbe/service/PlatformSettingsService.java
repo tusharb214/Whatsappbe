@@ -32,6 +32,15 @@ public class PlatformSettingsService {
     public static final String META_COST_LAST_SYNC_AT = "META_COST_LAST_SYNC_AT";
     public static final String META_COST_LAST_SYNC_RESULT = "META_COST_LAST_SYNC_RESULT";
 
+    /** Marketing consent keywords (comma separated) and optional confirmation replies. */
+    public static final String CONSENT_STOP_KEYWORDS = "CONSENT_STOP_KEYWORDS";
+    public static final String CONSENT_START_KEYWORDS = "CONSENT_START_KEYWORDS";
+    public static final String CONSENT_STOP_REPLY = "CONSENT_STOP_REPLY";
+    public static final String CONSENT_START_REPLY = "CONSENT_START_REPLY";
+    /** Used only while no keywords have been saved (common WhatsApp opt-out / opt-in words). */
+    public static final String FALLBACK_STOP_KEYWORDS = "STOP,UNSUBSCRIBE,STOP PROMOTIONS";
+    public static final String FALLBACK_START_KEYWORDS = "START,SUBSCRIBE";
+
     /** Used only while no window has been saved. */
     public static final int FALLBACK_META_COST_WINDOW_DAYS = 30;
 
@@ -135,7 +144,9 @@ public class PlatformSettingsService {
     public record SaveRequest(String razorpayKeyId, String razorpayKeySecret, Boolean clearRazorpayKeySecret,
                               String razorpayWebhookSecret, Boolean clearRazorpayWebhookSecret,
                               String walletMinRecharge, String walletMaxRecharge, String walletCurrency,
-                              String metaCostWindowDays) {
+                              String metaCostWindowDays,
+                              String consentStopKeywords, String consentStartKeywords,
+                              String consentStopReply, String consentStartReply) {
     }
 
     /** What the settings page shows. Secrets only as "saved or not". */
@@ -157,6 +168,12 @@ public class PlatformSettingsService {
         m.put("metaCostWindowDaysInUse", metaCostWindowDays());
         m.put("metaCostLastSyncAt", v.get(META_COST_LAST_SYNC_AT));
         m.put("metaCostLastSyncResult", v.get(META_COST_LAST_SYNC_RESULT));
+        m.put("consentStopKeywords", v.get(CONSENT_STOP_KEYWORDS));
+        m.put("consentStartKeywords", v.get(CONSENT_START_KEYWORDS));
+        m.put("consentStopKeywordsInUse", notBlank(v.get(CONSENT_STOP_KEYWORDS)) ? v.get(CONSENT_STOP_KEYWORDS) : FALLBACK_STOP_KEYWORDS);
+        m.put("consentStartKeywordsInUse", notBlank(v.get(CONSENT_START_KEYWORDS)) ? v.get(CONSENT_START_KEYWORDS) : FALLBACK_START_KEYWORDS);
+        m.put("consentStopReply", v.get(CONSENT_STOP_REPLY));
+        m.put("consentStartReply", v.get(CONSENT_START_REPLY));
         m.put("encryptionReady", secretCrypto.isReady());
         m.put("rechargeReady", notBlank(keyId) && notBlank(v.get(RAZORPAY_KEY_SECRET)));
 
@@ -206,6 +223,17 @@ public class PlatformSettingsService {
             throw bad("Meta cost window must be 1 to 90 days");
         }
 
+        for (String t : new String[]{r.consentStopKeywords(), r.consentStartKeywords()}) {
+            if (t != null && t.length() > 500) {
+                throw bad("Keyword list is too long");
+            }
+        }
+        for (String t : new String[]{r.consentStopReply(), r.consentStartReply()}) {
+            if (t != null && t.length() > 1000) {
+                throw bad("Reply text can be at most 1000 characters");
+            }
+        }
+
         // ---- write ----
         if (keyId != null) {
             put(RAZORPAY_KEY_ID, keyId, userId);
@@ -231,6 +259,18 @@ public class PlatformSettingsService {
         }
         if (window != null) {
             put(META_COST_WINDOW_DAYS, window, userId);
+        }
+        if (r.consentStopKeywords() != null) {
+            put(CONSENT_STOP_KEYWORDS, r.consentStopKeywords().trim(), userId);
+        }
+        if (r.consentStartKeywords() != null) {
+            put(CONSENT_START_KEYWORDS, r.consentStartKeywords().trim(), userId);
+        }
+        if (r.consentStopReply() != null) {
+            put(CONSENT_STOP_REPLY, r.consentStopReply().trim(), userId);
+        }
+        if (r.consentStartReply() != null) {
+            put(CONSENT_START_REPLY, r.consentStartReply().trim(), userId);
         }
         evict();
         return view();

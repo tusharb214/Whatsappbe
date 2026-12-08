@@ -271,12 +271,15 @@ public class OrderingService {
                 settleAfterCarousel();
             }
 
-            // Product with extra photos/videos: one swipeable carousel instead of one photo
-            lastWasCarousel = sendProductCarousel(orgId, phone, p, body.toString(),
+            // Product with extra photos: one swipeable carousel instead of one photo
+            boolean carousel = sendProductCarousel(orgId, phone, p, body.toString(),
                     new String[]{PREFIX + "checkout", "View cart"});
-            if (!lastWasCarousel) {
+            if (!carousel) {
                 sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
             }
+            // Videos follow as their own message (Meta: all carousel cards must be the same type)
+            boolean video = sendProductVideos(orgId, phone, p, carousel);
+            lastWasCarousel = carousel || video;
             sent++;
         }
 
@@ -311,14 +314,14 @@ public class OrderingService {
                 new String[]{PREFIX + "checkout", "View cart"}
         );
 
-        // Main photo + extra photos/videos as one swipeable carousel.
+        // Main photo + extra photos as one swipeable carousel, then any videos.
         // Falls back to the normal product card below if it can't be sent.
-        if (sendProductCarousel(orgId, phone, p, body.toString(),
-                new String[]{PREFIX + "cat:" + catIdOf(p), "Back"})) {
-            return;
+        boolean carousel = sendProductCarousel(orgId, phone, p, body.toString(),
+                new String[]{PREFIX + "cat:" + catIdOf(p), "Back"});
+        if (!carousel) {
+            sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
         }
-
-        sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
+        sendProductVideos(orgId, phone, p, carousel);
     }
 
     // =========================================================
@@ -343,10 +346,10 @@ public class OrderingService {
                 if (media.size() >= CAROUSEL_MAX_CARDS) {
                     break;
                 }
+                // Images only: Meta requires every card to have the same structure,
+                // so videos are sent separately by sendProductVideos().
                 if (ProductMedia.TYPE_IMAGE.equals(m.getMediaType()) && isWhatsAppImage(m.getUrl())) {
                     media.add(new String[]{"image", m.getUrl().trim()});
-                } else if (ProductMedia.TYPE_VIDEO.equals(m.getMediaType()) && isWhatsAppVideo(m.getUrl())) {
-                    media.add(new String[]{"video", m.getUrl().trim()});
                 }
             }
 
@@ -395,11 +398,8 @@ public class OrderingService {
 
             Map<String, String> asset = new HashMap<>();
             if (useMediaIds && "image".equals(type)) {
-                try {
-                    asset.put("id", mediaCache.mediaIdFor(number, url));
-                } catch (Exception e) {
-                    asset.put("link", url);
-                }
+                // All cards must match: if one upload fails, the caller retries with links for all
+                asset.put("id", mediaCache.mediaIdFor(number, url));
             } else {
                 asset.put("link", url);
             }
@@ -438,6 +438,72 @@ public class OrderingService {
         request.put("to", phone.replaceAll("[^0-9]", ""));
         request.put("type", "interactive");
         request.put("interactive", interactive);
+
+        String url = graphApiUrl + "/" + graphApiVersion + "/" + number.getPhoneNumberId() + "/messages";
+
+        restClient.post()
+                .uri(url)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + number.getAccessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(request)
+                .retrieve()
+                .body(String.class);
+    }
+
+    /**
+     * Sends the product's videos (max 2) as normal WhatsApp video messages,
+     * right after its carousel or card. Never throws.
+     * @return true if at least one video was sent
+     */
+    private boolean sendProductVideos(Long orgId, String phone, Product p, boolean afterCarousel) {
+        boolean sentAny = false;
+        try {
+            List<ProductMedia> videos = productMediaRepository
+                    .findByProductIdAndOrganizationIdOrderBySortOrderAscIdAsc(p.getId(), orgId)
+                    .stream()
+                    .filter(m -> ProductMedia.TYPE_VIDEO.equals(m.getMediaType()) && isWhatsAppVideo(m.getUrl()))
+                    .limit(2)
+                    .toList();
+            if (videos.isEmpty()) {
+                return false;
+            }
+
+            WhatsAppNumber number = whatsAppNumberRepository
+                    .findFirstByOrganizationIdAndStatus(orgId, "ACTIVE")
+                    .orElse(null);
+            if (number == null) {
+                return false;
+            }
+
+            String caption = cut(p.getName() + " - " + money(p, p.getPrice()), 1024);
+            for (ProductMedia v : videos) {
+                if (afterCarousel || sentAny) {
+                    settleAfterCarousel();
+                }
+                try {
+                    postVideo(number, phone, v.getUrl().trim(), caption);
+                    sentAny = true;
+                } catch (Exception e) {
+                    log.warn("Product video failed for product {}: {}", p.getId(), e.getMessage());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Product videos skipped for product {}: {}", p.getId(), e.getMessage());
+        }
+        return sentAny;
+    }
+
+    private void postVideo(WhatsAppNumber number, String phone, String videoUrl, String caption) {
+        Map<String, Object> video = new HashMap<>();
+        video.put("link", videoUrl);
+        video.put("caption", caption);
+
+        Map<String, Object> request = new HashMap<>();
+        request.put("messaging_product", "whatsapp");
+        request.put("recipient_type", "individual");
+        request.put("to", phone.replaceAll("[^0-9]", ""));
+        request.put("type", "video");
+        request.put("video", video);
 
         String url = graphApiUrl + "/" + graphApiVersion + "/" + number.getPhoneNumberId() + "/messages";
 

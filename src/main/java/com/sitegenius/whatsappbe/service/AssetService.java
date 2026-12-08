@@ -87,4 +87,51 @@ public class AssetService {
             );
         }
     }
+
+    public static final long MAX_VIDEO_BYTES = 16L * 1024 * 1024;
+
+    /**
+     * Upload a product video (MP4 or 3GP, max 16 MB: WhatsApp's limit)
+     * and return its public URL, e.g. https://.../uploads/videos/uuid.mp4
+     */
+    public String uploadVideo(MultipartFile file) {
+
+        if (file == null || file.isEmpty()) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Video file is required");
+        }
+
+        if (file.getSize() > MAX_VIDEO_BYTES) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Video must be 16 MB or smaller");
+        }
+
+        String contentType = file.getContentType() == null
+                ? ""
+                : file.getContentType().toLowerCase();
+
+        String originalName = file.getOriginalFilename() == null
+                ? ""
+                : file.getOriginalFilename().toLowerCase();
+
+        String extension;
+        if (originalName.endsWith(".mp4") && contentType.equals("video/mp4")) {
+            extension = ".mp4";
+        } else if (originalName.endsWith(".3gp") && contentType.equals("video/3gpp")) {
+            extension = ".3gp";
+        } else {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Only MP4 or 3GP videos are allowed");
+        }
+
+        try {
+            Path directory = Paths.get(uploadDir, "videos");
+            Files.createDirectories(directory);
+
+            String fileName = UUID.randomUUID() + extension;
+            Files.copy(file.getInputStream(), directory.resolve(fileName));
+
+            return publicBaseUrl + "/uploads/videos/" + fileName;
+
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to upload video", e);
+        }
+    }
 }

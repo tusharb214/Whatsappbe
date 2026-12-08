@@ -42,4 +42,24 @@ public class AssetController {
                 Map.of("url", url)
         );
     }
+
+    /**
+     * Product video upload (MP4 / 3GP, max 16 MB).
+     */
+    @PostMapping(
+            value = "/video",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE
+    )
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    public ResponseEntity<Map<String, String>> uploadVideo(
+            @RequestParam("file") MultipartFile file
+    ) {
+
+        String url =
+                assetService.uploadVideo(file);
+
+        return ResponseEntity.ok(
+                Map.of("url", url)
+        );
+    }
 }

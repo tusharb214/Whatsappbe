@@ -139,10 +139,13 @@ public class WhatsAppTemplateService {
         m.put("headerFormat", rs.getString("header_format"));
         m.put("bodyParamCount", rs.getInt("body_param_count"));
         m.put("hasMarketingOptOut", rs.getBoolean("has_marketing_opt_out"));
+        // Plain Java lists/maps (not JsonNode): the HTTP layer uses a different
+        // Jackson version and would otherwise serialize JsonNode as a bean.
         try {
-            m.put("components", objectMapper.readTree(rs.getString("components")));
+            Object parsed = objectMapper.readValue(rs.getString("components"), Object.class);
+            m.put("components", parsed instanceof List<?> ? parsed : List.of());
         } catch (Exception e) {
-            m.put("components", objectMapper.createArrayNode());
+            m.put("components", List.of());
         }
         m.put("lastSyncedAt", ts(rs.getTimestamp("last_synced_at")));
         m.put("updatedAt", ts(rs.getTimestamp("updated_at") != null ? rs.getTimestamp("updated_at") : rs.getTimestamp("created_at")));

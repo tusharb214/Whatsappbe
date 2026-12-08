@@ -49,8 +49,7 @@ public class CampaignSenderService {
     private static final int MAX_ATTEMPTS = 3;
     private static final int TICK_SECONDS = 2;
     private static final Set<String> RETRY_CODES = Set.of("1", "2", "4", "80007", "130429", "131000", "131048", "131056", "133004");
-    private static final Set<String> PAUSE_CODES = Set.of("190", "368", "131031", "131042", "131045", "131057", "132001",
-            "132015", "132016", "133010");
+    private static final Set<String> PAUSE_CODES = CampaignService.ACCOUNT_ERROR_CODES;
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;

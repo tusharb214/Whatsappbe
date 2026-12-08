@@ -25,7 +25,7 @@ import java.util.Map;
  *   DELETE /api/campaigns/{id}                 delete draft (ADMIN)
  *   POST   /api/campaigns/preview-audience     counts + estimated cost
  *   POST   /api/campaigns/{id}/launch          {scheduledAt?} (ADMIN)
- *   POST   /api/campaigns/{id}/pause | resume | cancel (ADMIN)
+ *   POST   /api/campaigns/{id}/pause | resume | cancel | retry-failed (ADMIN)
  *   POST   /api/campaigns/import-csv           multipart file + defaultCountryCode + consentNote (ADMIN)
  *   GET    /api/campaigns/contacts?search=     contacts for the manual picker
  */
@@ -112,6 +112,12 @@ public class CampaignController {
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> resume(Authentication a, @PathVariable Long id) {
         return ResponseEntity.ok(campaignService.resume(orgId(a), id));
+    }
+
+    @PostMapping("/{id}/retry-failed")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, Object>> retryFailed(Authentication a, @PathVariable Long id) {
+        return ResponseEntity.ok(campaignService.retryFailed(orgId(a), id));
     }
 
     @PostMapping("/{id}/cancel")

@@ -46,6 +46,12 @@ public class CampaignService {
     private static final Set<String> AUDIENCES = Set.of("ALL_ELIGIBLE", "ORDER_FILTER", "MANUAL", "CSV");
     private static final int MAX_MANUAL = 50_000;
     private static final int MAX_CSV_ROWS = 50_000;
+    /** Account-level Meta errors: the campaign pauses, and these recipients can be retried after the fix. */
+    static final Set<String> ACCOUNT_ERROR_CODES = Set.of("190", "368", "131031", "131042", "131045", "131057", "132001",
+            "132015", "132016", "133010");
+    /** Temporary errors that are also safe to retry. */
+    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("1", "2", "4", "80007", "130429", "131000", "131048",
+            "131056", "133004", "NETWORK", "INTERRUPTED");
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
@@ -128,6 +134,7 @@ public class CampaignService {
                 join campaign_recipients r on r.whatsapp_message_id = t.whatsapp_message_id
                 where r.campaign_id = ? and t.type = 'DEBIT'""", BigDecimal.class, id);
         m.put("charged", charged);
+        m.put("retryableFailed", retryableFailedCount(id));
         m.put("errors", jdbc.query("""
                 select coalesce(error_code, '-') as code, max(error_message) as message, count(*) as n
                 from campaign_recipients where campaign_id = ? and status = 'FAILED'
@@ -405,6 +412,49 @@ public class CampaignService {
         return get(orgId, id);
     }
 
+    /**
+     * Puts recipients that failed for an account-level or temporary reason back in the queue
+     * (e.g. after adding a payment method in Meta). Per-person failures (undeliverable,
+     * opted out...) are not retried.
+     */
+    public Map<String, Object> retryFailed(Long orgId, Long id) {
+        Map<String, Object> c = get(orgId, id);
+        if (!List.of("RUNNING", "PAUSED", "COMPLETED").contains(c.get("status"))) {
+            throw bad("Only running, paused or completed campaigns can retry failed messages");
+        }
+        List<String> codes = new ArrayList<>(ACCOUNT_ERROR_CODES);
+        codes.addAll(RETRYABLE_ERROR_CODES);
+        String in = String.join(",", Collections.nCopies(codes.size(), "?"));
+        tx.executeWithoutResult(s -> {
+            List<Object> args = new ArrayList<>(List.of(id));
+            args.addAll(codes);
+            int n = jdbc.update("""
+                    update campaign_recipients set status = 'QUEUED', attempts = 0, next_attempt_at = null,
+                      whatsapp_message_id = null, message_id = null, sent_at = null, delivered_at = null, read_at = null,
+                      failed_at = null, error_code = null, error_message = null
+                    where campaign_id = ? and status = 'FAILED' and (error_code in (""" + in + ") or error_code like 'HTTP5%')",
+                    args.toArray());
+            if (n == 0) {
+                throw bad("No failed messages that can be retried");
+            }
+            jdbc.update("""
+                    update campaigns set status = 'RUNNING', paused_reason = null, completed_at = null,
+                      started_at = coalesce(started_at, ?), updated_at = ? where id = ? and organization_id = ?""",
+                    now(), now(), id, orgId);
+        });
+        return get(orgId, id);
+    }
+
+    private long retryableFailedCount(Long id) {
+        List<String> codes = new ArrayList<>(ACCOUNT_ERROR_CODES);
+        codes.addAll(RETRYABLE_ERROR_CODES);
+        List<Object> args = new ArrayList<>(List.of(id));
+        args.addAll(codes);
+        Long n = jdbc.queryForObject("select count(*) from campaign_recipients where campaign_id = ? and status = 'FAILED' and (error_code in ("
+                + String.join(",", Collections.nCopies(codes.size(), "?")) + ") or error_code like 'HTTP5%')", Long.class, args.toArray());
+        return n == null ? 0 : n;
+    }
+
     public Map<String, Object> cancel(Long orgId, Long id) {
         Map<String, Object> c = get(orgId, id);
         if (!List.of("RUNNING", "SCHEDULED", "PAUSED").contains(c.get("status"))) {
@@ -556,6 +606,14 @@ public class CampaignService {
                 if ("131050".equals(code)) {
                     consentService.change(orgId, contactId, MarketingConsentStatus.OPTED_OUT, ConsentSource.META_131050,
                             "Meta 131050: customer stopped marketing messages", wamid + ":131050", null);
+                }
+                // Account-level problem (e.g. 131042 no payment method): stop the rest of the campaign.
+                if (ACCOUNT_ERROR_CODES.contains(code)) {
+                    jdbc.update("""
+                            update campaigns c join campaign_recipients r on r.campaign_id = c.id
+                            set c.status = 'PAUSED', c.paused_reason = ?, c.updated_at = ?
+                            where r.id = ? and c.status = 'RUNNING'""",
+                            truncate("Meta: " + message + " (code " + code + "). Fix it, then use Retry failed.", 500), now(), rid);
                 }
             }
             default -> { }

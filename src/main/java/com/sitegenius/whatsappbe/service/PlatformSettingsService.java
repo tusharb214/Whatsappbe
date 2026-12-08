@@ -26,6 +26,14 @@ public class PlatformSettingsService {
     public static final String WALLET_MIN_RECHARGE = "WALLET_MIN_RECHARGE";
     public static final String WALLET_MAX_RECHARGE = "WALLET_MAX_RECHARGE";
     public static final String WALLET_CURRENCY = "WALLET_CURRENCY";
+    /** Days of Meta billing used to average Meta cost per message. */
+    public static final String META_COST_WINDOW_DAYS = "META_COST_WINDOW_DAYS";
+    /** Written by the sync, shown on the pages. */
+    public static final String META_COST_LAST_SYNC_AT = "META_COST_LAST_SYNC_AT";
+    public static final String META_COST_LAST_SYNC_RESULT = "META_COST_LAST_SYNC_RESULT";
+
+    /** Used only while no window has been saved. */
+    public static final int FALLBACK_META_COST_WINDOW_DAYS = 30;
 
     /** Used only while no currency has been saved (same as the wallet tables' column default). */
     public static final String FALLBACK_CURRENCY = "INR";
@@ -66,6 +74,20 @@ public class PlatformSettingsService {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    public int metaCostWindowDays() {
+        BigDecimal v = getDecimal(META_COST_WINDOW_DAYS);
+        return v == null || v.intValue() < 1 ? FALLBACK_META_COST_WINDOW_DAYS : Math.min(v.intValue(), 90);
+    }
+
+    /** For values the system writes itself (sync status). Not for secrets. */
+    public void putSystem(String key, String value, Long userId) {
+        if (SECRET_KEYS.contains(key)) {
+            throw new IllegalArgumentException("Use save() for secrets");
+        }
+        put(key, value, userId);
+        evict();
     }
 
     public String walletCurrency() {
@@ -112,7 +134,8 @@ public class PlatformSettingsService {
      */
     public record SaveRequest(String razorpayKeyId, String razorpayKeySecret, Boolean clearRazorpayKeySecret,
                               String razorpayWebhookSecret, Boolean clearRazorpayWebhookSecret,
-                              String walletMinRecharge, String walletMaxRecharge, String walletCurrency) {
+                              String walletMinRecharge, String walletMaxRecharge, String walletCurrency,
+                              String metaCostWindowDays) {
     }
 
     /** What the settings page shows. Secrets only as "saved or not". */
@@ -130,6 +153,10 @@ public class PlatformSettingsService {
         m.put("walletCurrency", v.get(WALLET_CURRENCY));
         m.put("walletCurrencyInUse", walletCurrency());
         m.put("webhookUrl", webhookUrl());
+        m.put("metaCostWindowDays", v.get(META_COST_WINDOW_DAYS));
+        m.put("metaCostWindowDaysInUse", metaCostWindowDays());
+        m.put("metaCostLastSyncAt", v.get(META_COST_LAST_SYNC_AT));
+        m.put("metaCostLastSyncResult", v.get(META_COST_LAST_SYNC_RESULT));
         m.put("encryptionReady", secretCrypto.isReady());
         m.put("rechargeReady", notBlank(keyId) && notBlank(v.get(RAZORPAY_KEY_SECRET)));
 
@@ -174,6 +201,11 @@ public class PlatformSettingsService {
             throw bad("Currency must be a 3-letter code like INR");
         }
 
+        String window = r.metaCostWindowDays() == null ? null : r.metaCostWindowDays().trim();
+        if (window != null && !window.isEmpty() && !window.matches("^([1-9]|[1-8][0-9]|90)$")) {
+            throw bad("Meta cost window must be 1 to 90 days");
+        }
+
         // ---- write ----
         if (keyId != null) {
             put(RAZORPAY_KEY_ID, keyId, userId);
@@ -196,6 +228,9 @@ public class PlatformSettingsService {
         }
         if (currency != null) {
             put(WALLET_CURRENCY, currency, userId);
+        }
+        if (window != null) {
+            put(META_COST_WINDOW_DAYS, window, userId);
         }
         evict();
         return view();

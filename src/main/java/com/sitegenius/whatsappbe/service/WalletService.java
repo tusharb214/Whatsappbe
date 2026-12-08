@@ -65,7 +65,13 @@ public class WalletService {
     public record Rate(String countryPrefix, String category, BigDecimal sellPrice, BigDecimal metaCost, boolean override) {
     }
 
-    private record PrefixPrice(String prefix, BigDecimal sell, BigDecimal meta) {
+    /** How "your price" is decided. Chosen by the super admin per rate card row / special price. */
+    public static final String MODE_FIXED = "FIXED";
+    public static final String MODE_MARKUP_PERCENT = "MARKUP_PERCENT";
+    public static final String MODE_FIXED_MARGIN = "FIXED_MARGIN";
+    private static final Set<String> MODES = Set.of(MODE_FIXED, MODE_MARKUP_PERCENT, MODE_FIXED_MARGIN);
+
+    private record PrefixPrice(String prefix, BigDecimal sell, BigDecimal meta, String mode, BigDecimal markup) {
     }
 
     public Rate resolveRate(Long organizationId, String recipient, String category) {
@@ -73,20 +79,36 @@ public class WalletService {
         String cat = category == null ? "" : category.trim().toUpperCase(Locale.ROOT);
 
         PrefixPrice platform = longestMatch(digits, jdbc.query(
-                "select country_prefix, sell_price, meta_cost from platform_rate_cards where active = 1 and category = ?",
-                (rs, i) -> new PrefixPrice(rs.getString(1), rs.getBigDecimal(2), rs.getBigDecimal(3)), cat));
+                "select country_prefix, sell_price, meta_cost, price_mode, markup_value from platform_rate_cards where active = 1 and category = ?",
+                (rs, i) -> new PrefixPrice(rs.getString(1), rs.getBigDecimal(2), rs.getBigDecimal(3), rs.getString(4), rs.getBigDecimal(5)), cat));
 
         PrefixPrice special = organizationId == null ? null : longestMatch(digits, jdbc.query(
-                "select country_prefix, sell_price, null from organization_rate_overrides where organization_id = ? and category = ?",
-                (rs, i) -> new PrefixPrice(rs.getString(1), rs.getBigDecimal(2), null), organizationId, cat));
+                "select country_prefix, sell_price, null, price_mode, markup_value from organization_rate_overrides where organization_id = ? and category = ?",
+                (rs, i) -> new PrefixPrice(rs.getString(1), rs.getBigDecimal(2), null, rs.getString(4), rs.getBigDecimal(5)), organizationId, cat));
 
         if (platform == null && special == null) {
             return null;
         }
+        BigDecimal metaCost = platform == null ? null : platform.meta();
         if (special != null) {
-            return new Rate(special.prefix(), cat, special.sell(), platform == null ? null : platform.meta(), true);
+            return new Rate(special.prefix(), cat, price(special.mode(), special.markup(), special.sell(), metaCost), metaCost, true);
         }
-        return new Rate(platform.prefix(), cat, platform.sell(), platform.meta(), false);
+        return new Rate(platform.prefix(), cat, price(platform.mode(), platform.markup(), platform.sell(), metaCost), metaCost, false);
+    }
+
+    /**
+     * FIXED -> the typed price; MARKUP_PERCENT -> Meta cost x (1 + markup/100);
+     * FIXED_MARGIN -> Meta cost + margin. Without a Meta cost, a markup mode falls
+     * back to the stored price.
+     */
+    public static BigDecimal price(String mode, BigDecimal markup, BigDecimal fixedPrice, BigDecimal metaCost) {
+        if (MODE_MARKUP_PERCENT.equals(mode) && metaCost != null && markup != null) {
+            return metaCost.multiply(BigDecimal.ONE.add(markup.movePointLeft(2))).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        }
+        if (MODE_FIXED_MARGIN.equals(mode) && metaCost != null && markup != null) {
+            return metaCost.add(markup).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+        }
+        return fixedPrice;
     }
 
     /** Longest numeric prefix the number starts with; "*" only when nothing else matches. */
@@ -253,19 +275,22 @@ public class WalletService {
     public List<Map<String, Object>> ratesForOrganization(Long organizationId) {
         requireOrganization(organizationId);
         Map<String, Map<String, Object>> byKey = new LinkedHashMap<>();
+        Map<String, BigDecimal> metaByKey = new HashMap<>();
         jdbc.query("""
-                select country_prefix, category, sell_price, currency from platform_rate_cards
+                select country_prefix, category, sell_price, meta_cost, price_mode, markup_value, currency from platform_rate_cards
                 where active = 1 order by category, country_prefix""", rs -> {
             Map<String, Object> m = new LinkedHashMap<>();
+            metaByKey.put(rs.getString("country_prefix") + "|" + rs.getString("category"), rs.getBigDecimal("meta_cost"));
             m.put("countryPrefix", rs.getString("country_prefix"));
             m.put("category", rs.getString("category"));
-            m.put("price", rs.getBigDecimal("sell_price"));
+            m.put("price", price(rs.getString("price_mode"), rs.getBigDecimal("markup_value"),
+                    rs.getBigDecimal("sell_price"), rs.getBigDecimal("meta_cost")));
             m.put("currency", rs.getString("currency"));
             m.put("special", false);
             byKey.put(rs.getString("country_prefix") + "|" + rs.getString("category"), m);
         });
         jdbc.query("""
-                select country_prefix, category, sell_price from organization_rate_overrides
+                select country_prefix, category, sell_price, price_mode, markup_value from organization_rate_overrides
                 where organization_id = ? order by category, country_prefix""", rs -> {
             String prefix = rs.getString("country_prefix");
             String category = rs.getString("category");
@@ -276,7 +301,9 @@ public class WalletService {
                 n.put("currency", settings.walletCurrency());
                 return n;
             });
-            m.put("price", rs.getBigDecimal("sell_price"));
+            BigDecimal meta = metaByKey.containsKey(prefix + "|" + category)
+                    ? metaByKey.get(prefix + "|" + category) : metaByKey.get("*|" + category);
+            m.put("price", price(rs.getString("price_mode"), rs.getBigDecimal("markup_value"), rs.getBigDecimal("sell_price"), meta));
             m.put("special", true);
         }, organizationId);
         return new ArrayList<>(byKey.values());
@@ -443,24 +470,39 @@ public class WalletService {
     // SUPER ADMIN: RATE CARD
     // =========================================================
 
+    /**
+     * priceMode: FIXED (sellPrice is used), MARKUP_PERCENT or FIXED_MARGIN (markupValue is used,
+     * price follows Meta cost). metaCostAuto: the daily sync updates metaCost from Meta's billing.
+     */
     public record RateCardRequest(String countryPrefix, String category, BigDecimal metaCost, BigDecimal sellPrice,
-                                  String currency, Boolean active, String notes) {
+                                  String currency, Boolean active, String notes,
+                                  String priceMode, BigDecimal markupValue, Boolean metaCostAuto) {
     }
 
-    public record OverrideRequest(String countryPrefix, String category, BigDecimal sellPrice) {
+    public record OverrideRequest(String countryPrefix, String category, BigDecimal sellPrice,
+                                  String priceMode, BigDecimal markupValue) {
     }
 
     public List<Map<String, Object>> listRateCards() {
         return jdbc.query("""
-                select id, country_prefix, category, meta_cost, sell_price, currency, active, notes, updated_at, created_at
+                select id, country_prefix, category, meta_cost, sell_price, currency, active, notes, updated_at, created_at,
+                       price_mode, markup_value, meta_cost_auto, meta_cost_synced_at, meta_cost_sample_volume
                 from platform_rate_cards order by category, country_prefix""", (rs, i) -> {
+            BigDecimal meta = rs.getBigDecimal("meta_cost");
+            BigDecimal effective = price(rs.getString("price_mode"), rs.getBigDecimal("markup_value"), rs.getBigDecimal("sell_price"), meta);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", rs.getLong("id"));
             m.put("countryPrefix", rs.getString("country_prefix"));
             m.put("category", rs.getString("category"));
-            m.put("metaCost", rs.getBigDecimal("meta_cost"));
-            m.put("sellPrice", rs.getBigDecimal("sell_price"));
-            m.put("margin", rs.getBigDecimal("sell_price").subtract(rs.getBigDecimal("meta_cost")));
+            m.put("metaCost", meta);
+            m.put("metaCostAuto", rs.getBoolean("meta_cost_auto"));
+            m.put("metaCostSyncedAt", ts(rs, "meta_cost_synced_at"));
+            m.put("metaCostSampleVolume", rs.getObject("meta_cost_sample_volume") == null ? null : rs.getLong("meta_cost_sample_volume"));
+            m.put("priceMode", rs.getString("price_mode"));
+            m.put("markupValue", rs.getBigDecimal("markup_value"));
+            m.put("fixedPrice", rs.getBigDecimal("sell_price"));
+            m.put("sellPrice", effective);
+            m.put("margin", effective.subtract(meta));
             m.put("currency", rs.getString("currency"));
             m.put("active", rs.getBoolean("active"));
             m.put("notes", rs.getString("notes"));
@@ -469,16 +511,36 @@ public class WalletService {
         });
     }
 
+    private record PriceInput(String mode, BigDecimal markup, BigDecimal storedPrice) {
+    }
+
+    /** Validates mode + value; stores the current computed price for markup modes. */
+    private static PriceInput priceInput(String mode, BigDecimal markupValue, BigDecimal sellPrice, BigDecimal metaCost, String label) {
+        String m = mode == null || mode.isBlank() ? MODE_FIXED : mode.trim().toUpperCase(Locale.ROOT);
+        if (!MODES.contains(m)) {
+            throw bad("Price mode must be FIXED, MARKUP_PERCENT or FIXED_MARGIN");
+        }
+        if (MODE_FIXED.equals(m)) {
+            return new PriceInput(m, null, money(sellPrice, label));
+        }
+        BigDecimal markup = money(markupValue, MODE_MARKUP_PERCENT.equals(m) ? "Markup %" : "Margin");
+        BigDecimal computed = price(m, markup, BigDecimal.ZERO, metaCost == null ? BigDecimal.ZERO : metaCost);
+        return new PriceInput(m, markup, computed);
+    }
+
     public List<Map<String, Object>> createRateCard(RateCardRequest r) {
         String prefix = prefix(r.countryPrefix());
         String category = category(r.category());
+        BigDecimal meta = money(r.metaCost() == null ? BigDecimal.ZERO : r.metaCost(), "Meta cost");
+        PriceInput p = priceInput(r.priceMode(), r.markupValue(), r.sellPrice(), meta, "Your price");
         try {
             jdbc.update("""
                     insert into platform_rate_cards
-                      (country_prefix, category, meta_cost, sell_price, currency, active, notes, created_at)
-                    values (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    prefix, category, money(r.metaCost(), "Meta cost"), money(r.sellPrice(), "Your price"),
-                    currency(r.currency()), r.active() == null || r.active(), notes(r.notes()), now());
+                      (country_prefix, category, meta_cost, sell_price, currency, active, notes, price_mode, markup_value,
+                       meta_cost_auto, created_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    prefix, category, meta, p.storedPrice(), currency(r.currency()), r.active() == null || r.active(),
+                    notes(r.notes()), p.mode(), p.markup(), r.metaCostAuto() == null || r.metaCostAuto(), now());
         } catch (DuplicateKeyException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "A price for " + prefix + " / " + category + " already exists. Edit that row instead.");
@@ -489,14 +551,16 @@ public class WalletService {
     public List<Map<String, Object>> updateRateCard(Long id, RateCardRequest r) {
         String prefix = prefix(r.countryPrefix());
         String category = category(r.category());
+        BigDecimal meta = money(r.metaCost() == null ? BigDecimal.ZERO : r.metaCost(), "Meta cost");
+        PriceInput p = priceInput(r.priceMode(), r.markupValue(), r.sellPrice(), meta, "Your price");
         try {
             int n = jdbc.update("""
                     update platform_rate_cards
                     set country_prefix = ?, category = ?, meta_cost = ?, sell_price = ?, currency = ?, active = ?,
-                        notes = ?, updated_at = ?
+                        notes = ?, price_mode = ?, markup_value = ?, meta_cost_auto = ?, updated_at = ?
                     where id = ?""",
-                    prefix, category, money(r.metaCost(), "Meta cost"), money(r.sellPrice(), "Your price"),
-                    currency(r.currency()), r.active() == null || r.active(), notes(r.notes()), now(), id);
+                    prefix, category, meta, p.storedPrice(), currency(r.currency()), r.active() == null || r.active(),
+                    notes(r.notes()), p.mode(), p.markup(), r.metaCostAuto() == null || r.metaCostAuto(), now(), id);
             if (n == 0) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Price not found");
             }
@@ -514,25 +578,40 @@ public class WalletService {
 
     public List<Map<String, Object>> listOverrides(Long organizationId) {
         requireOrganization(organizationId);
+        Map<String, BigDecimal> metaByKey = new HashMap<>();
+        jdbc.query("select country_prefix, category, meta_cost from platform_rate_cards where active = 1",
+                rs -> { metaByKey.put(rs.getString(1) + "|" + rs.getString(2), rs.getBigDecimal(3)); });
         return jdbc.query("""
-                select id, country_prefix, category, sell_price from organization_rate_overrides
+                select id, country_prefix, category, sell_price, price_mode, markup_value from organization_rate_overrides
                 where organization_id = ? order by category, country_prefix""", (rs, i) -> {
+            String key = rs.getString("country_prefix") + "|" + rs.getString("category");
+            BigDecimal meta = metaByKey.containsKey(key) ? metaByKey.get(key) : metaByKey.get("*|" + rs.getString("category"));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", rs.getLong("id"));
             m.put("countryPrefix", rs.getString("country_prefix"));
             m.put("category", rs.getString("category"));
-            m.put("sellPrice", rs.getBigDecimal("sell_price"));
+            m.put("priceMode", rs.getString("price_mode"));
+            m.put("markupValue", rs.getBigDecimal("markup_value"));
+            m.put("metaCost", meta);
+            m.put("sellPrice", price(rs.getString("price_mode"), rs.getBigDecimal("markup_value"), rs.getBigDecimal("sell_price"), meta));
             return m;
         }, organizationId);
     }
 
     public List<Map<String, Object>> saveOverride(Long organizationId, OverrideRequest r) {
         requireOrganization(organizationId);
+        String prefix = prefix(r.countryPrefix());
+        String category = category(r.category());
+        List<BigDecimal> meta = jdbc.queryForList(
+                "select meta_cost from platform_rate_cards where country_prefix = ? and category = ?", BigDecimal.class, prefix, category);
+        PriceInput p = priceInput(r.priceMode(), r.markupValue(), r.sellPrice(), meta.isEmpty() ? null : meta.get(0), "Special price");
         jdbc.update("""
-                insert into organization_rate_overrides (organization_id, country_prefix, category, sell_price, created_at)
-                values (?, ?, ?, ?, ?)
-                on duplicate key update sell_price = values(sell_price), updated_at = values(created_at)""",
-                organizationId, prefix(r.countryPrefix()), category(r.category()), money(r.sellPrice(), "Special price"), now());
+                insert into organization_rate_overrides
+                  (organization_id, country_prefix, category, sell_price, price_mode, markup_value, created_at)
+                values (?, ?, ?, ?, ?, ?, ?)
+                on duplicate key update sell_price = values(sell_price), price_mode = values(price_mode),
+                                        markup_value = values(markup_value), updated_at = values(created_at)""",
+                organizationId, prefix, category, p.storedPrice(), p.mode(), p.markup(), now());
         return listOverrides(organizationId);
     }
 
@@ -627,7 +706,10 @@ public class WalletService {
                        coalesce(-sum(case when t.type = 'DEBIT' then t.amount end), 0)      as charged,
                        coalesce(sum(case when t.type = 'DEBIT' then t.meta_cost end), 0)    as meta_cost,
                        count(case when t.type = 'DEBIT' then 1 end)                          as messages,
-                       count(case when t.type = 'DEBIT' and t.meta_cost is null then 1 end)  as unpriced
+                       count(case when t.type = 'DEBIT' and t.meta_cost is null then 1 end)  as unpriced,
+                       (select coalesce(sum(d.cost), 0) from meta_cost_daily d
+                         where d.organization_id = o.id and d.pricing_type = 'REGULAR'
+                           and d.day >= ? and d.day <= ?)                                    as actual_meta_cost
                 from organizations o
                 left join organization_wallets w on w.organization_id = o.id
                 left join wallet_transactions t on t.organization_id = o.id and t.created_at >= ? and t.created_at < ?
@@ -644,8 +726,17 @@ public class WalletService {
             m.put("profit", rs.getBigDecimal("charged").subtract(rs.getBigDecimal("meta_cost")));
             m.put("messages", rs.getLong("messages"));
             m.put("unpricedMessages", rs.getLong("unpriced"));
+            m.put("actualMetaCost", rs.getBigDecimal("actual_meta_cost"));
+            m.put("actualProfit", rs.getBigDecimal("charged").subtract(rs.getBigDecimal("actual_meta_cost")));
             return m;
-        }, a, b);
+        }, java.sql.Date.valueOf(start), java.sql.Date.valueOf(end), a, b);
+
+        Map<String, BigDecimal> actualByCategory = new HashMap<>();
+        jdbc.query("""
+                select pricing_category, coalesce(sum(cost), 0) from meta_cost_daily
+                where pricing_type = 'REGULAR' and day >= ? and day <= ? group by pricing_category""",
+                rs -> { actualByCategory.put(rs.getString(1), rs.getBigDecimal(2)); },
+                java.sql.Date.valueOf(start), java.sql.Date.valueOf(end));
 
         List<Map<String, Object>> categories = jdbc.query("""
                 select category, count(*) as messages, coalesce(-sum(amount), 0) as charged,
@@ -659,16 +750,21 @@ public class WalletService {
             m.put("charged", rs.getBigDecimal("charged"));
             m.put("metaCost", rs.getBigDecimal("meta_cost"));
             m.put("profit", rs.getBigDecimal("charged").subtract(rs.getBigDecimal("meta_cost")));
+            BigDecimal actual = actualByCategory.getOrDefault(rs.getString("category"), BigDecimal.ZERO);
+            m.put("actualMetaCost", actual);
+            m.put("actualProfit", rs.getBigDecimal("charged").subtract(actual));
             return m;
         }, a, b);
 
         BigDecimal recharged = BigDecimal.ZERO, charged = BigDecimal.ZERO, meta = BigDecimal.ZERO, balances = BigDecimal.ZERO;
+        BigDecimal actualMeta = BigDecimal.ZERO;
         long messages = 0, unpriced = 0;
         for (Map<String, Object> o : organizations) {
             recharged = recharged.add((BigDecimal) o.get("recharged"));
             charged = charged.add((BigDecimal) o.get("charged"));
             meta = meta.add((BigDecimal) o.get("metaCost"));
             balances = balances.add((BigDecimal) o.get("balance"));
+            actualMeta = actualMeta.add((BigDecimal) o.get("actualMetaCost"));
             messages += (Long) o.get("messages");
             unpriced += (Long) o.get("unpricedMessages");
         }
@@ -680,6 +776,8 @@ public class WalletService {
         totals.put("messages", messages);
         totals.put("unpricedMessages", unpriced);
         totals.put("walletBalances", balances);
+        totals.put("actualMetaCost", actualMeta);
+        totals.put("actualProfit", charged.subtract(actualMeta));
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("from", start.toString());
@@ -688,6 +786,8 @@ public class WalletService {
         m.put("totals", totals);
         m.put("organizations", organizations);
         m.put("categories", categories);
+        m.put("metaCostLastSyncAt", settings.get(PlatformSettingsService.META_COST_LAST_SYNC_AT));
+        m.put("metaCostLastSyncResult", settings.get(PlatformSettingsService.META_COST_LAST_SYNC_RESULT));
         return m;
     }
 

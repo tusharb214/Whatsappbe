@@ -10,6 +10,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import com.sitegenius.whatsappbe.service.AccessControlService;
 
 import java.io.IOException;
 
@@ -18,13 +19,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final CustomUserDetailsService userDetailsService;
+    private final AccessControlService accessControlService;
 
     public JwtAuthenticationFilter(
             JwtService jwtService,
-            CustomUserDetailsService userDetailsService) {
+            CustomUserDetailsService userDetailsService,
+            AccessControlService accessControlService) {
 
         this.jwtService = jwtService;
         this.userDetailsService = userDetailsService;
+        this.accessControlService = accessControlService;
     }
 
     @Override
@@ -72,6 +76,21 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     null,
                                     userDetails.getAuthorities()
                             );
+
+                    // Super admin control: disabled user / suspended organization -> logged out (401)
+                    Long blockUserId = jwtService.extractUserId(jwt);
+                    Long blockOrgId = jwtService.extractOrganizationId(jwt);
+                    boolean isSuperAdmin = userDetails.getAuthorities().stream()
+                            .anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
+                    String blockReason = accessControlService.blockReason(blockUserId, blockOrgId, isSuperAdmin);
+                    if (blockReason != null) {
+                        response.setStatus(401);
+                        response.setContentType("application/json");
+                        response.getWriter().write(
+                                "{\"status\":401,\"code\":\"ACCOUNT_BLOCKED\",\"message\":\""
+                                        + blockReason.replace("\"", "'") + "\"}");
+                        return;
+                    }
 
                     authentication.setDetails(
                             new JwtAuthenticationDetails(

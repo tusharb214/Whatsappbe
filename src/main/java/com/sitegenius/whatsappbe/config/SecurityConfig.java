@@ -1,5 +1,6 @@
 package com.sitegenius.whatsappbe.config;
 
+import com.sitegenius.whatsappbe.security.FeatureAccessFilter;
 import com.sitegenius.whatsappbe.security.JwtAuthenticationFilter;
 import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
@@ -17,9 +18,12 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final FeatureAccessFilter featureAccessFilter;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
+    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter,
+                          FeatureAccessFilter featureAccessFilter) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.featureAccessFilter = featureAccessFilter;
     }
 
     @Bean
@@ -112,6 +116,11 @@ public class SecurityConfig {
                 .addFilterBefore(
                         jwtAuthenticationFilter,
                         UsernamePasswordAuthenticationFilter.class
+                )
+                // Super admin control: features turned off for the organization -> 403
+                .addFilterAfter(
+                        featureAccessFilter,
+                        JwtAuthenticationFilter.class
                 );
 
         return http.build();

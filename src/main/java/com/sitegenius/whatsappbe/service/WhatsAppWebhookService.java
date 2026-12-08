@@ -28,6 +28,7 @@ public class WhatsAppWebhookService {
     private final MessageRepository messageRepository;
     private final OrderingService orderingService;
     private final SubscriptionFlowService subscriptionFlowService;
+    private final AccessControlService accessControlService;
 
     public WhatsAppWebhookService(
             ObjectMapper objectMapper,
@@ -37,7 +38,8 @@ public class WhatsAppWebhookService {
             FlowExecutionService flowExecutionService,
             MessageRepository messageRepository,
             OrderingService orderingService,
-            SubscriptionFlowService subscriptionFlowService) {
+            SubscriptionFlowService subscriptionFlowService,
+            AccessControlService accessControlService) {
 
         this.objectMapper = objectMapper;
         this.whatsAppNumberRepository = whatsAppNumberRepository;
@@ -47,6 +49,7 @@ public class WhatsAppWebhookService {
         this.messageRepository = messageRepository;
         this.orderingService = orderingService;
         this.subscriptionFlowService = subscriptionFlowService;
+        this.accessControlService = accessControlService;
     }
 
     // =========================================================
@@ -363,21 +366,30 @@ public class WhatsAppWebhookService {
                 }
             }
 
-            boolean handledByOrdering = orderingService.handle(
-                    organization.getId(), contact, conversation, from, flowInput);
+            Long orgId = organization.getId();
 
-            if (!handledByOrdering) {
-                handledByOrdering = subscriptionFlowService.handle(
-                        organization.getId(), from, flowInput);
-            }
+            // Super admin control: suspended organization = message is saved, no automation.
+            // A feature turned OFF for the organization (covering these API paths) stops its automation too.
+            if (accessControlService.isOrganizationBlocked(orgId)) {
+                System.out.println("Automation skipped: organization " + orgId + " is suspended");
+            } else {
+                boolean handledByOrdering = accessControlService.isPathAllowed(orgId, "/api/orders")
+                        && orderingService.handle(orgId, contact, conversation, from, flowInput);
 
-            if (!handledByOrdering) {
-                flowExecutionService.processIncomingMessage(
-                        organization.getId(),
-                        from,
-                        flowInput,
-                        messageType
-                );
+                if (!handledByOrdering
+                        && accessControlService.isPathAllowed(orgId, "/api/subscription-plans")) {
+                    handledByOrdering = subscriptionFlowService.handle(orgId, from, flowInput);
+                }
+
+                if (!handledByOrdering
+                        && accessControlService.isPathAllowed(orgId, "/api/flows")) {
+                    flowExecutionService.processIncomingMessage(
+                            orgId,
+                            from,
+                            flowInput,
+                            messageType
+                    );
+                }
             }
 
         } catch (Exception exception) {

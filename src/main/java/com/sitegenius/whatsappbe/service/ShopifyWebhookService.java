@@ -40,6 +40,7 @@ public class ShopifyWebhookService {
     private final ShopifyOrderImporter importer;
     private final SecretCrypto secretCrypto;
     private final ObjectMapper objectMapper;
+    private final AccessControlService accessControlService;
 
     /** One worker: keeps "create" before "updated" for the same order. */
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -53,13 +54,15 @@ public class ShopifyWebhookService {
             EcommerceWebhookEventRepository eventRepository,
             ShopifyOrderImporter importer,
             SecretCrypto secretCrypto,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            AccessControlService accessControlService
     ) {
         this.integrationRepository = integrationRepository;
         this.eventRepository = eventRepository;
         this.importer = importer;
         this.secretCrypto = secretCrypto;
         this.objectMapper = objectMapper;
+        this.accessControlService = accessControlService;
     }
 
     public Result receive(String integrationKey, byte[] rawBody, String hmacHeader, String topic, String webhookId) {
@@ -99,6 +102,17 @@ public class ShopifyWebhookService {
 
         integration.setLastWebhookAt(LocalDateTime.now());
         integrationRepository.save(integration);
+
+        // Super admin control: suspended organization or Integrations turned off.
+        // Answer 200 (so Shopify keeps the webhook) but do not import.
+        if (accessControlService.isOrganizationBlocked(integration.getOrganizationId())
+                || !accessControlService.isPathAllowed(integration.getOrganizationId(), "/api/integrations")) {
+            event.setStatus(EcommerceWebhookEvent.STATUS_IGNORED);
+            event.setErrorMessage("Organization suspended or Integrations not enabled");
+            event.setProcessedAt(LocalDateTime.now());
+            eventRepository.save(event);
+            return Result.OK;
+        }
 
         final Long eventPk = event.getId();
         final Long integrationId = integration.getId();

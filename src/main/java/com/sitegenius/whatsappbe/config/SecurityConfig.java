@@ -81,7 +81,9 @@ public class SecurityConfig {
 
                         .requestMatchers(
                                 "/api/webhook/whatsapp",
-                                "/api/webhook/razorpay/**"
+                                "/api/webhook/razorpay/**",
+                                // Shopify webhooks: protected by the store's HMAC signature
+                                "/api/webhooks/shopify/**"
                         ).permitAll()
 
 

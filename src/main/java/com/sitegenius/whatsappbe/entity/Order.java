@@ -171,10 +171,10 @@ public class Order {
         READY,
         OUT_FOR_DELIVERY,
         DELIVERED,
-        CANCELLED
-        // SHIPPED exists in the database ENUM since e-commerce release 1.
-        // It is added here in Phase 3 together with the OrderingService
-        // switch cases, so existing exhaustive switches keep compiling.
+        CANCELLED,
+        // Exists in the database ENUM since e-commerce release 1 (appended at the end).
+        // Used by store integrations (Shopify fulfillments).
+        SHIPPED
     }
 
     public enum PaymentStatus {

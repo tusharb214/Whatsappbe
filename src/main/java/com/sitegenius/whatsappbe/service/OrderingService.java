@@ -1250,6 +1250,7 @@ public class OrderingService {
             case CONFIRMED -> "Good news! Your order " + n + " has been accepted.";
             case PROCESSING -> "Your order " + n + " is being prepared.";
             case READY -> "Your order " + n + " is ready for pickup.";
+            case SHIPPED -> "Your order " + n + " has been shipped.";
             case OUT_FOR_DELIVERY -> "Your order " + n + " is out for delivery.";
             case DELIVERED -> "Your order " + n + " is delivered. Thank you!";
             case CANCELLED -> "Your order " + n + " has been cancelled.";
@@ -1265,6 +1266,7 @@ public class OrderingService {
             case CONFIRMED -> "Accepted";
             case PROCESSING -> "Preparing";
             case READY -> "Ready";
+            case SHIPPED -> "Shipped";
             case OUT_FOR_DELIVERY -> "Out for delivery";
             case DELIVERED -> "Delivered";
             case CANCELLED -> "Cancelled";

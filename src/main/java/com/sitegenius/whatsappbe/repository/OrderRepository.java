@@ -39,10 +39,18 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     );
 
     @Query(
-            value = "select * from orders where last_notified_status is not null and last_notified_status <> status",
+            value = "select * from orders where last_notified_status is not null and last_notified_status <> status"
+                    + " and source = 'WHATSAPP'",
             nativeQuery = true
     )
     List<Order> findPendingStatusNotifications();
+
+    // Store integrations (Shopify): one order per store order id
+    java.util.Optional<Order> findByOrganizationIdAndIntegrationIdAndExternalOrderId(
+            Long organizationId,
+            Long integrationId,
+            String externalOrderId
+    );
 
     @Modifying
     @Transactional

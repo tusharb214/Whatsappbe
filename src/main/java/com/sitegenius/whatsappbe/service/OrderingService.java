@@ -57,6 +57,9 @@ public class OrderingService {
     private static final int MAX_QTY = 20;
     private static final int GALLERY_LIMIT = 8;
     private static final int CAROUSEL_MAX_CARDS = 10;
+    // Meta needs a moment to fetch carousel media; messages sent right after a
+    // carousel would otherwise reach the customer before it.
+    private static final long CAROUSEL_SETTLE_MS = 3000;
 
     private final ProductRepository productRepository;
     private final OrderRepository orderRepository;
@@ -251,6 +254,7 @@ public class OrderingService {
 
     private void sendGallery(Long orgId, String phone, JsonNode config, String categoryName, List<Product> products) {
         int sent = 0;
+        boolean lastWasCarousel = false;
         for (Product p : products) {
             if (sent >= GALLERY_LIMIT) {
                 break;
@@ -263,12 +267,22 @@ public class OrderingService {
                     new String[]{PREFIX + "add:" + p.getId(), "Add to cart"},
                     new String[]{PREFIX + "checkout", "View cart"}
             );
+            if (lastWasCarousel) {
+                settleAfterCarousel();
+            }
+
             // Product with extra photos/videos: one swipeable carousel instead of one photo
-            if (!sendProductCarousel(orgId, phone, p, body.toString(),
-                    new String[]{PREFIX + "checkout", "View cart"})) {
+            lastWasCarousel = sendProductCarousel(orgId, phone, p, body.toString(),
+                    new String[]{PREFIX + "checkout", "View cart"});
+            if (!lastWasCarousel) {
                 sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
             }
             sent++;
+        }
+
+        // Keep "Back to menu / View cart" after the products
+        if (lastWasCarousel) {
+            settleAfterCarousel();
         }
 
         String footer = categoryName + ": showing " + sent + " of " + products.size() + " items";
@@ -434,6 +448,14 @@ public class OrderingService {
                 .body(request)
                 .retrieve()
                 .body(String.class);
+    }
+
+    private static void settleAfterCarousel() {
+        try {
+            Thread.sleep(CAROUSEL_SETTLE_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static Map<String, Object> quickReply(String id, String title) {

@@ -355,6 +355,12 @@ public class WhatsAppWebhookService {
                 if (!replyId.isBlank()) {
                     flowInput = replyId;
                 }
+            } else if ("button".equalsIgnoreCase(messageType)) {
+                // Some quick-reply taps arrive as type "button" with a payload
+                String payload = whatsappMessage.path("button").path("payload").asText("");
+                if (payload.startsWith("ord:")) {
+                    flowInput = payload;
+                }
             }
 
             boolean handledByOrdering = orderingService.handle(

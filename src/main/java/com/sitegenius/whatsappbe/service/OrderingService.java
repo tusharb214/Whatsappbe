@@ -11,11 +11,13 @@ import com.sitegenius.whatsappbe.entity.FlowNode;
 import com.sitegenius.whatsappbe.entity.Order;
 import com.sitegenius.whatsappbe.entity.OrderItem;
 import com.sitegenius.whatsappbe.entity.Product;
+import com.sitegenius.whatsappbe.entity.ProductMedia;
 import com.sitegenius.whatsappbe.entity.WhatsAppNumber;
 import com.sitegenius.whatsappbe.repository.FlowExecutionSessionRepository;
 import com.sitegenius.whatsappbe.repository.FlowNodeRepository;
 import com.sitegenius.whatsappbe.repository.FlowRepository;
 import com.sitegenius.whatsappbe.repository.OrderRepository;
+import com.sitegenius.whatsappbe.repository.ProductMediaRepository;
 import com.sitegenius.whatsappbe.repository.ProductRepository;
 import com.sitegenius.whatsappbe.repository.WhatsAppNumberRepository;
 import lombok.RequiredArgsConstructor;
@@ -54,6 +56,7 @@ public class OrderingService {
     private static final int ROW_LIMIT = 10;
     private static final int MAX_QTY = 20;
     private static final int GALLERY_LIMIT = 8;
+    private static final int CAROUSEL_MAX_CARDS = 10;
 
     private final ProductRepository productRepository;
     private final OrderRepository orderRepository;
@@ -66,6 +69,7 @@ public class OrderingService {
     private final ObjectMapper objectMapper;
     private final SubscriptionBenefitService subscriptionBenefitService;
     private final WhatsAppMediaCache mediaCache;
+    private final ProductMediaRepository productMediaRepository;
 
     private final RestClient restClient = RestClient.builder().build();
 
@@ -289,7 +293,159 @@ public class OrderingService {
                 new String[]{PREFIX + "checkout", "View cart"}
         );
 
+        // Main photo + extra photos/videos as one swipeable carousel.
+        // Falls back to the normal product card below if it can't be sent.
+        if (sendProductCarousel(orgId, phone, p, body.toString())) {
+            return;
+        }
+
         sendButtons(orgId, phone, body.toString(), p.getImageUrl(), buttons);
+    }
+
+    // =========================================================
+    // PRODUCT CAROUSEL (main photo + product_media), 2-10 cards
+    // =========================================================
+
+    /**
+     * @return true if the carousel was sent; false means "send the normal card".
+     * Never throws.
+     */
+    private boolean sendProductCarousel(Long orgId, String phone, Product p, String body) {
+        try {
+            List<String[]> media = new ArrayList<>(); // {"image"|"video", url}
+
+            if (isWhatsAppImage(p.getImageUrl())) {
+                media.add(new String[]{"image", p.getImageUrl().trim()});
+            }
+            for (ProductMedia m : productMediaRepository
+                    .findByProductIdAndOrganizationIdOrderBySortOrderAscIdAsc(p.getId(), orgId)) {
+                if (media.size() >= CAROUSEL_MAX_CARDS) {
+                    break;
+                }
+                if (ProductMedia.TYPE_IMAGE.equals(m.getMediaType()) && isWhatsAppImage(m.getUrl())) {
+                    media.add(new String[]{"image", m.getUrl().trim()});
+                } else if (ProductMedia.TYPE_VIDEO.equals(m.getMediaType()) && isWhatsAppVideo(m.getUrl())) {
+                    media.add(new String[]{"video", m.getUrl().trim()});
+                }
+            }
+
+            // Meta requires at least 2 cards
+            if (media.size() < 2) {
+                return false;
+            }
+
+            WhatsAppNumber number = whatsAppNumberRepository
+                    .findFirstByOrganizationIdAndStatus(orgId, "ACTIVE")
+                    .orElse(null);
+            if (number == null) {
+                return false;
+            }
+
+            try {
+                // Uploaded media IDs (fast delivery) for images
+                postCarousel(number, phone, p, body, media, true);
+            } catch (Exception first) {
+                log.warn("Carousel with media IDs failed, retrying with links: {}", first.getMessage());
+                postCarousel(number, phone, p, body, media, false);
+            }
+            return true;
+
+        } catch (Exception e) {
+            log.warn("Product carousel failed, sending the normal product card: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private void postCarousel(
+            WhatsAppNumber number,
+            String phone,
+            Product p,
+            String body,
+            List<String[]> media,
+            boolean useMediaIds
+    ) {
+        String cardText = cut("*" + p.getName() + "*\n" + money(p, p.getPrice()), 160);
+        Long categoryId = catIdOf(p);
+
+        List<Map<String, Object>> cards = new ArrayList<>();
+        for (int i = 0; i < media.size(); i++) {
+            String type = media.get(i)[0];
+            String url = media.get(i)[1];
+
+            Map<String, String> asset = new HashMap<>();
+            if (useMediaIds && "image".equals(type)) {
+                try {
+                    asset.put("id", mediaCache.mediaIdFor(number, url));
+                } catch (Exception e) {
+                    asset.put("link", url);
+                }
+            } else {
+                asset.put("link", url);
+            }
+
+            Map<String, Object> header = new HashMap<>();
+            header.put("type", type);
+            header.put(type, asset);
+
+            // Same number and type of buttons on every card (Meta rule).
+            // The trailing ":<card>" keeps IDs unique; handle() ignores it.
+            List<Map<String, Object>> buttons = List.of(
+                    quickReply(PREFIX + "add:" + p.getId() + ":" + i, "Add to cart"),
+                    quickReply(PREFIX + "cat:" + categoryId + ":" + i, "Back")
+            );
+
+            Map<String, Object> cardAction = new HashMap<>();
+            cardAction.put("buttons", buttons);
+
+            Map<String, Object> card = new LinkedHashMap<>();
+            card.put("card_index", i);
+            card.put("type", "cta_url");
+            card.put("header", header);
+            card.put("body", Map.of("text", cardText));
+            card.put("action", cardAction);
+            cards.add(card);
+        }
+
+        Map<String, Object> interactive = new HashMap<>();
+        interactive.put("type", "carousel");
+        interactive.put("body", Map.of("text", cut(body, 1024)));
+        interactive.put("action", Map.of("cards", cards));
+
+        Map<String, Object> request = new HashMap<>();
+        request.put("messaging_product", "whatsapp");
+        request.put("recipient_type", "individual");
+        request.put("to", phone.replaceAll("[^0-9]", ""));
+        request.put("type", "interactive");
+        request.put("interactive", interactive);
+
+        String url = graphApiUrl + "/" + graphApiVersion + "/" + number.getPhoneNumberId() + "/messages";
+
+        restClient.post()
+                .uri(url)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + number.getAccessToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(request)
+                .retrieve()
+                .body(String.class);
+    }
+
+    private static Map<String, Object> quickReply(String id, String title) {
+        Map<String, Object> button = new HashMap<>();
+        button.put("type", "quick_reply");
+        button.put("quick_reply", Map.of("id", id, "title", title));
+        return button;
+    }
+
+    private static boolean isWhatsAppImage(String url) {
+        return url != null
+                && url.trim().startsWith("https://")
+                && url.trim().toLowerCase().split("[?#]")[0].matches(".*\\.(jpe?g|png)$");
+    }
+
+    private static boolean isWhatsAppVideo(String url) {
+        return url != null
+                && url.trim().startsWith("https://")
+                && url.trim().toLowerCase().split("[?#]")[0].matches(".*\\.(mp4|3gp)$");
     }
 
     private void addToCart(Long orgId, String phone, FlowExecutionSession session, Long productId) {

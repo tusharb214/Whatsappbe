@@ -13,7 +13,13 @@ import com.sitegenius.whatsappbe.security.JwtAuthenticationDetails;
 import com.sitegenius.whatsappbe.service.FlowExecutionService;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Locale;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -28,6 +34,13 @@ public class MessageService {
     private final FlowExecutionService flowExecutionService;
     private final UserRepository userRepository;
     private final WhatsAppCloudApiService whatsAppCloudApiService;
+
+    /** A copy of each file an agent sends is kept here so the Inbox can show it. */
+    @Value("${app.upload.dir:uploads}")
+    private String uploadDir;
+
+    @Value("${app.public-base-url:}")
+    private String publicBaseUrl;
 
     public MessageService(
             MessageRepository messageRepository,
@@ -401,12 +414,74 @@ public class MessageService {
             );
         }
 
-        return whatsAppCloudApiService.uploadMedia(
+        String mediaId = whatsAppCloudApiService.uploadMedia(
                 organizationId,
                 fileBytes,
                 fileName,
                 mimeType
         );
+
+        // Keep a local copy (named by the WhatsApp media id) so the Inbox can show
+        // what was sent. Failure here never blocks sending.
+        try {
+            String safeId = mediaId.replaceAll("[^A-Za-z0-9_-]", "");
+            Path folder = Paths.get(uploadDir, "inbox");
+            Files.createDirectories(folder);
+            Files.write(folder.resolve(safeId + "." + extensionFor(mimeType, fileName)), fileBytes);
+        } catch (Exception copyError) {
+            System.out.println("Inbox copy of sent media not saved: " + copyError.getMessage());
+        }
+
+        return mediaId;
+    }
+
+    /** Public URL of the local copy saved at upload time, or null. */
+    private String localMediaUrl(String mediaId) {
+        try {
+            if (mediaId == null || publicBaseUrl == null || publicBaseUrl.isBlank()) {
+                return null;
+            }
+            String safeId = mediaId.replaceAll("[^A-Za-z0-9_-]", "");
+            Path folder = Paths.get(uploadDir, "inbox");
+            if (safeId.isEmpty() || !Files.isDirectory(folder)) {
+                return null;
+            }
+            try (var files = Files.list(folder)) {
+                return files
+                        .map(f -> f.getFileName().toString())
+                        .filter(n -> n.startsWith(safeId + "."))
+                        .findFirst()
+                        .map(n -> publicBaseUrl.replaceAll("/+$", "") + "/uploads/inbox/" + n)
+                        .orElse(null);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String extensionFor(String mimeType, String fileName) {
+        String m = mimeType == null ? "" : mimeType.toLowerCase(Locale.ROOT);
+        switch (m) {
+            case "image/jpeg": return "jpg";
+            case "image/png": return "png";
+            case "image/webp": return "webp";
+            case "video/mp4": return "mp4";
+            case "video/3gpp": return "3gp";
+            case "audio/ogg": return "ogg";
+            case "audio/mpeg": return "mp3";
+            case "audio/mp4": return "m4a";
+            case "audio/aac": return "aac";
+            case "audio/amr": return "amr";
+            case "application/pdf": return "pdf";
+            default: break;
+        }
+        if (fileName != null && fileName.contains(".")) {
+            String ext = fileName.substring(fileName.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+            if (ext.matches("^[a-z0-9]{1,5}$")) {
+                return ext;
+            }
+        }
+        return "bin";
     }
 
     public Message  sendAgentMediaMessage(
@@ -596,6 +671,9 @@ public class MessageService {
 
         message.setMediaId(
                 mediaId
+        );
+        message.setMediaUrl(
+                localMediaUrl(mediaId)
         );
 
         message.setMediaFileName(

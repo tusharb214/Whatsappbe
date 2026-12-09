@@ -698,6 +698,55 @@ public class WhatsAppWebhookService {
             }
         }
 
+        // Meta tells us the customer did something but sends no content.
+        if ("system".equalsIgnoreCase(messageType)) {
+            JsonNode system = message.path("system");
+            String body = system.path("body").asText("");
+            if (!body.isBlank()) {
+                return "[System] " + body;
+            }
+            String kind = system.path("type").asText("");
+            if ("customer_changed_number".equalsIgnoreCase(kind)) {
+                String newId = system.path("new_wa_id").asText(system.path("wa_id").asText(""));
+                return "[System] Customer changed their WhatsApp number" + (newId.isBlank() ? "" : " to +" + newId);
+            }
+            if ("customer_identity_changed".equalsIgnoreCase(kind)) {
+                return "[System] Customer's security code changed (new phone or WhatsApp reinstalled)";
+            }
+            return "[System] WhatsApp system notice" + (kind.isBlank() ? "" : " (" + kind + ")");
+        }
+
+        if ("unsupported".equalsIgnoreCase(messageType)) {
+            JsonNode err = message.path("errors").path(0);
+            String details = err.path("error_data").path("details").asText(err.path("title").asText(""));
+            String code = err.path("code").asText("");
+            System.out.println("Unsupported WhatsApp message " + message.path("id").asText("")
+                    + (code.isBlank() ? "" : " code " + code) + (details.isBlank() ? "" : ": " + details));
+            return "[Not supported] The customer sent something WhatsApp does not pass to business apps "
+                    + "(for example a poll, view-once photo, video note, or an edited/deleted message). "
+                    + "Ask them to send it as text or a normal photo."
+                    + (details.isBlank() || details.toLowerCase().contains("not supported") ? "" : " Meta: " + details);
+        }
+
+        if ("reaction".equalsIgnoreCase(messageType)) {
+            String emoji = message.path("reaction").path("emoji").asText("");
+            return emoji.isBlank() ? "[Reaction removed]" : "[Reacted " + emoji + "]";
+        }
+
+        if ("location".equalsIgnoreCase(messageType)) {
+            JsonNode loc = message.path("location");
+            String place = (loc.path("name").asText("") + " " + loc.path("address").asText("")).trim();
+            return "[Location] " + (place.isBlank() ? "" : place + " ")
+                    + "https://maps.google.com/?q=" + loc.path("latitude").asText("") + "," + loc.path("longitude").asText("");
+        }
+
+        if ("contacts".equalsIgnoreCase(messageType)) {
+            JsonNode c = message.path("contacts").path(0);
+            String name = c.path("name").path("formatted_name").asText("");
+            String phone = c.path("phones").path(0).path("phone").asText("");
+            return "[Contact] " + (name + " " + phone).trim();
+        }
+
         return "[" + messageType.toUpperCase() + " MESSAGE]";
     }
 

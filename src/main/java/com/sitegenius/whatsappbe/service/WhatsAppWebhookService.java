@@ -34,6 +34,7 @@ public class WhatsAppWebhookService {
     private final MarketingConsentService marketingConsentService;
     private final WhatsAppCloudApiService whatsAppCloudApiService;
     private final CampaignService campaignService;
+    private final AppointmentBotService appointmentBotService;
 
     public WhatsAppWebhookService(
             ObjectMapper objectMapper,
@@ -49,7 +50,8 @@ public class WhatsAppWebhookService {
             WhatsAppTemplateService templateService,
             MarketingConsentService marketingConsentService,
             WhatsAppCloudApiService whatsAppCloudApiService,
-            CampaignService campaignService) {
+            CampaignService campaignService,
+            AppointmentBotService appointmentBotService) {
 
         this.objectMapper = objectMapper;
         this.whatsAppNumberRepository = whatsAppNumberRepository;
@@ -65,6 +67,7 @@ public class WhatsAppWebhookService {
         this.marketingConsentService = marketingConsentService;
         this.whatsAppCloudApiService = whatsAppCloudApiService;
         this.campaignService = campaignService;
+        this.appointmentBotService = appointmentBotService;
     }
 
     // =========================================================
@@ -411,7 +414,7 @@ public class WhatsAppWebhookService {
             } else if ("button".equalsIgnoreCase(messageType)) {
                 // Some quick-reply taps arrive as type "button" with a payload
                 String payload = whatsappMessage.path("button").path("payload").asText("");
-                if (payload.startsWith("ord:")) {
+                if (payload.startsWith("ord:") || payload.startsWith("apt:")) {
                     flowInput = payload;
                 }
             }
@@ -423,8 +426,16 @@ public class WhatsAppWebhookService {
             if (accessControlService.isOrganizationBlocked(orgId)) {
                 System.out.println("Automation skipped: organization " + orgId + " is suspended");
             } else {
-                boolean handledByOrdering = accessControlService.isPathAllowed(orgId, "/api/orders")
-                        && orderingService.handle(orgId, contact, conversation, from, flowInput);
+                // Appointment booking (keywords + "apt:" replies), only when the
+                // organization has the Appointments feature.
+                boolean handledByOrdering = accessControlService.isPathAllowed(orgId, "/api/appointments")
+                        && appointmentBotService.handle(orgId, contact.getId(),
+                                contact.getName() == null || contact.getName().equals(from) ? null : contact.getName(),
+                                from, flowInput);
+
+                if (!handledByOrdering && accessControlService.isPathAllowed(orgId, "/api/orders")) {
+                    handledByOrdering = orderingService.handle(orgId, contact, conversation, from, flowInput);
+                }
 
                 if (!handledByOrdering
                         && accessControlService.isPathAllowed(orgId, "/api/subscription-plans")) {
